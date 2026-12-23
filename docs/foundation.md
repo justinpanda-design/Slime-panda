@@ -138,3 +138,22 @@ The first backtracking-only trial still moved the clean ankle during touchdown (
 In the separate [floor motion checks](solver.md#adaptive-preview), the original preview added 0.862 mm RMS on a slow slide and 1.224 mm on a clean shuffle. The adaptive version added zero on both, zero on the low step, and under 0.003 mm peak on the toe pivot. Noisy shuffle RMS was 1.500 mm raw, 1.221 mm with the original preview and 1.217 mm adaptive. All are synthetic. The earlier preview remains available for comparison. Neither alters published poses.
 
 59 tests passed per profile. Windows Application Control blocked bridge library, wire and server tests in both profiles and the release CLI harness. All eight debug CLI tests failed launching the application (4551). Formatting and strict release Clippy passed.
+
+## Relative yaw comparison
+
+December 23, 2026. [Isolated leg solver experiment](solver.md#relative-yaw-experiments), release build. Hip-relative ankle RMS (mm):
+
+| Scenario | Current | Midpoint | Guarded midpoint | Preserve thigh |
+|---|---:|---:|---:|---:|
+| Opposite drift +5° / −3° | 4.425 | 0.869 | 0.907 | 4.345 |
+| Opposite drift with noise | 5.576 | 3.513 | 3.573 | 5.513 |
+| Thigh only +6° | 5.243 | 2.608 | 2.633 | 5.214 |
+| Actual leg turn +6°, shin −6° | 0.407 | 2.608 | 2.599 | 0.005 |
+| Shin only +6° | 0.407 | 2.608 | 2.599 | 0.005 |
+| Common +5° | 4.345 | 4.345 | 4.345 | 4.345 |
+| Axial twist up to 8° | 0.000 | 4.274 | 0.000 | 0.000 |
+| Vertical shin, opposite drift | 13.796 | 2.760 | 13.796 | 13.796 |
+
+The midpoint corrupted axial twist, so a second check compares the longitudinal shin direction with the hinge plane. This rejected all twist and vertical-shin samples. The latter gives up a potential improvement where independent evidence is missing. Preserving thigh heading addressed the shin-only regression but left most thigh drift. None of the alternatives identifies the source of disagreement reliably enough for automatic application. No live behavior changed.
+
+Final workspace runs: 69 debug and 61 release tests passed. Windows Application Control (4551) blocked bridge library, wire and server harnesses in both profiles and the release CLI harness. The release executable separately completed `stance-check --stress`. Formatting and strict release Clippy passed.

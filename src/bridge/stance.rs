@@ -1,6 +1,7 @@
 //! Six synthetic IMUs and a headset during a squat or alternating leg lifts.
 use super::*;
 mod contact;
+mod yaw;
 use contact::Contact;
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -162,6 +163,7 @@ pub(crate) struct Stress {
     drift: Lift,
     combined: Lift,
     floor_motion: contact::FloorMotion,
+    relative_yaw: yaw::Comparison,
 }
 
 // Key each perturbation by board, sample and axis so the two noisy runs
@@ -299,6 +301,7 @@ pub(crate) fn stress() -> Result<Stress> {
         drift: lifts(None, true)?,
         combined: lifts(Some(0), true)?,
         floor_motion: contact::floor_motion(),
+        relative_yaw: yaw::compare(),
     })
 }
 

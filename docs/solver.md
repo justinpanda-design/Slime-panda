@@ -62,6 +62,14 @@ The two `preview_` RMS values score a possible correction over the same ticks as
 
 `floor_motion` feeds ankle points directly into the detector at 500 Hz. Each case settles for 500 ms and scores four seconds: a 25 mm/s slide, a 4 mm amplitude 2 Hz shuffle, a 1 Hz toe pivot of ±0.15 rad at 180 mm radius, a 9 mm high step with 35 mm horizontal travel, and the shuffle with 1.5 mm sinusoidal disturbances at 8 and 13 Hz. These isolate detection from IMU reconstruction. They cannot establish real toe contact.
 
+### Relative yaw experiments
+
+`stance-check --stress` includes a `relative_yaw` comparison. This isolates the constrained leg solver: each trial feeds 1,000 synthetic orientations directly to `body::solve`, bypassing calibration, filtering and transport. The reference hip turns from 150° to 240° through five knee bends. Each metric measures 3D ankle displacement error relative to the hip in millimetres. The reference uses two 44 cm links. Bias ramps from zero to the named endpoint. The noisy case uses a separate sequence of bounded local rotation errors.
+
+The current solver projects the shin onto the thigh's sagittal plane. `midpoint_rms_mm` instead first splits the signed horizontal angle between the two measured hinge axes equally. `guarded_rms_mm` only splits when the projected axes are usable, disagreement is 1–12°, and removing that disagreement reduces the shin's out-of-plane component by at least 65%. The check also requires sensitivity to yaw and a measurable initial discrepancy. `preserve_thigh_rms_mm` uses the same checks but rotates only the shin. `accepted` counts samples where the checks permit correction. No state is carried between samples.
+
+The `thigh_only` and `turned_leg` cases deliberately yield the same measured orientations. One has 6° of thigh drift; the other has 6° of actual leg rotation and −6° of shin drift. Relative heading alone cannot distinguish these. A common bias is also invisible to a comparison between the two sensors. Keep these methods offline until an independent reference can resolve the ambiguity and temporal behavior is validated.
+
 ## Optional loopback data channels
 
 ```powershell
