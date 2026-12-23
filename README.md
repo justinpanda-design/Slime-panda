@@ -1,5 +1,7 @@
 # Slime Panda — Rust tracking engine 0.3.5
 
+**Continuing in Codex:** [Start prompt](CODEX_START.md) · [Engineering handoff](CODEX_HANDOFF.md) · [Offline verification runbook](docs/codex-runbook.md)
+
 Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint skeleton, publishes orientations and joint positions, and records and replays motion. The SteamVR bridge currently runs against a simulated peer only. This program does not write tracker settings or flash firmware.
 
 - [Upstream audit and hardware compatibility](docs/audit.md)
