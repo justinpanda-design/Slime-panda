@@ -164,8 +164,23 @@ impl Board {
         true
     }
     pub fn snapshot(&mut self, board: u16, now: u64) -> Snapshot {
+        self.fill_snapshot(board, now, Vec::new())
+    }
+
+    // The same slot may hold a different board after discovery. Only reuse
+    // the allocation; regenerate the full snapshot including its identity.
+    pub fn snapshot_at(&mut self, board: u16, now: u64, out: &mut Vec<Snapshot>, index: usize) {
+        if let Some(slot) = out.get_mut(index) {
+            *slot = self.fill_snapshot(board, now, std::mem::take(&mut slot.poses));
+        } else {
+            assert_eq!(index, out.len());
+            out.push(self.snapshot(board, now));
+        }
+    }
+    fn fill_snapshot(&mut self, board: u16, now: u64, mut poses: Vec<Pose>) -> Snapshot {
         let online = self.online(now);
-        let mut poses = Vec::with_capacity(self.sensors.len());
+        poses.clear();
+        poses.reserve(self.sensors.len());
         for (&sensor, s) in &mut self.sensors {
             let age = s.latest.map(|(t, _)| now.saturating_sub(t));
             let elapsed = age.unwrap_or(u64::MAX);
@@ -315,6 +330,24 @@ mod tests {
             rssi: None,
         }
     }
+    #[test]
+    fn snapshot_reuse_retains_storage_and_replaces_identity() {
+        let mut slots = Vec::new();
+        let mut board = Board::default();
+        board.ingest(&packet(0, 1), &Metadata::default());
+        board.snapshot_at(1, 0, &mut slots, 0);
+        let ptr = slots[0].poses.as_ptr();
+        for tick in 1..=500 {
+            board.snapshot_at(1, tick * TICK, &mut slots, 0);
+            assert_eq!(ptr, slots[0].poses.as_ptr());
+        }
+        assert_eq!(slots[0].poses[0].status, "offline");
+        Board::default().snapshot_at(2, TIMEOUT, &mut slots, 0);
+        assert!(slots[0].poses.is_empty());
+        assert_eq!(slots[0].board, 2);
+        assert_eq!(slots[0].stats.published, 0);
+    }
+
     #[test]
     fn stall_and_ordering() {
         let mut b = Board::default();

@@ -372,6 +372,7 @@ fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Res
         viewer::begin(&mut w, synthetic)?;
     }
     let mut boards = BTreeMap::<u16, Board>::new();
+    let mut snapshots = Vec::new();
     let mut cursor = 0;
     let mut written = 0;
     let mut solved = 0;
@@ -386,10 +387,9 @@ fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Res
                 .ingest(packet, &packet.metadata);
             cursor += 1;
         }
-        let snapshots = boards
-            .iter_mut()
-            .map(|(&id, b)| b.snapshot(id, us))
-            .collect::<Vec<_>>();
+        for (index, (&id, b)) in boards.iter_mut().enumerate() {
+            b.snapshot_at(id, us, &mut snapshots, index);
+        }
         let f = solver.step(us, &snapshots, Anchors::default());
         if us < next {
             continue;

@@ -46,10 +46,21 @@ hr{border:0;border-top:1px solid var(--line);margin:22px 0}
 #inputs span:first-child{text-transform:capitalize}
 #inputs span:last-child{color:var(--bamboo);font:12px Consolas,monospace;text-align:right}
 #inputs .issue span:last-child{color:var(--lavender);font-weight:bold}
-#fault{width:100%;margin-top:10px}
+#navigation{display:flex;gap:6px;margin-top:12px}
+#navigation button{flex:1;padding:6px;font-size:13px}
+#issueInfo,#history{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+#history .row{margin:14px 0 3px;gap:4px;text-transform:capitalize}
+#history button{padding:4px 8px;min-height:32px;font-size:12px}
+.track{height:10px;background:var(--line);position:relative;margin-bottom:4px}
+.track:after{content:"";position:absolute;left:var(--position);top:-2px;width:2px;height:14px;background:var(--ink);box-shadow:0 0 0 1px var(--paper)}
+#timeline{flex:1;min-width:40px}
+#markers{position:relative;margin:0 8px;height:26px}
+#markers button{position:absolute;top:0;height:26px;min-height:0;padding:0;border:0;border-radius:6px;color:var(--lavender)}
+#markers button:before{content:"◆";position:absolute;left:clamp(10px,var(--at),100% - 10px);top:50%;transform:translate(-50%,-50%)}
+#markers button.group:before{content:"◆+";font-weight:bold}
 footer{border-top:1px solid var(--line)}
 #play{width:80px;background:var(--bamboo);border:0;color:var(--paper);font-weight:600}
-input{flex:1;min-width:40px;height:32px;accent-color:var(--bamboo)}
+input{display:block;width:100%;margin:0;height:32px;accent-color:var(--bamboo)}
 #speed{width:74px}
 [hidden]{display:none!important}
 @media(max-width:760px){
@@ -64,7 +75,7 @@ input{flex:1;min-width:40px;height:32px;accent-color:var(--bamboo)}
  .key{left:14px;bottom:10px;gap:9px}
  footer{position:sticky;bottom:0;justify-content:center}
  button,select{padding:7px 9px}
- #seek{order:-2;flex-basis:calc(100% - 150px)}
+ #timeline{order:-2;flex-basis:calc(100% - 150px)}
  #time{order:-1;font-size:11px}
  h1{font-size:20px}
 }
@@ -93,18 +104,36 @@ input{flex:1;min-width:40px;height:32px;accent-color:var(--bamboo)}
 <div class="bar"><div id="bar"></div></div><p id="hint" class="muted"></p>
 <hr>
 <h2>Knee flexion</h2><div class="metrics"><div><div class="metric" id="left">—</div><small>LEFT</small></div><div><div class="metric" id="right">—</div><small>RIGHT</small></div></div>
+<div id="comparison" hidden>
+ <hr><h2>Pose comparison</h2>
+ <button id="pin" aria-pressed="false">Pin current pose</button>
+ <p class="muted" id="difference">Compare a solved frame with another moment in the replay.</p>
+</div>
 <hr>
 <div class="row"><h2>Sensor inputs</h2><small id="count"></small></div>
 <small>Age · confidence</small>
 <div id="inputs"></div>
-<button id="fault" hidden>Next input issue</button>
+<div id="navigation" hidden>
+ <button id="previousFault">Previous input issue</button>
+ <button id="fault">Next input issue</button>
+</div>
+<p id="legend" class="muted" hidden>◆ Issue start or change · ◆+ Cycle through a group</p>
+<div id="issueInfo" role="status"></div>
+<div id="history" hidden>
+ <hr><h2>Sensor health history</h2>
+ <div class="muted">Whole replay · green: ready · purple: issue · gray: no data. The line marks the current frame.</div>
+ <div id="tracks"></div>
+</div>
 </aside>
 </main>
 <footer>
 <button id="prev" title="Previous frame (←)" aria-label="Previous frame">|◀</button>
 <button id="play" title="Play or pause (Space)">Pause</button>
 <button id="next" title="Next frame (→)" aria-label="Next frame">▶|</button>
-<input id="seek" type="range" min="0" value="0" aria-label="Replay frame">
+<div id="timeline">
+ <div id="markers" role="group" aria-label="Input issue markers" hidden></div>
+ <input id="seek" type="range" min="0" value="0" aria-label="Replay frame">
+</div>
 <span class="mono" id="time"></span><button id="speed" title="Playback speed">1×</button>
 </footer>
 <script>
@@ -122,6 +151,7 @@ function theme(){
 }
 $('mode').textContent=mode==='Synthetic'?'Synthetic demo':mode;
 let az=.52,pitch=.16,zoom=1,point=null,current,playing=true,speed=1,elapsed=0,last=performance.now();
+let pinned=null;
 const bones=[['pelvis','spine','hip'],['spine','chest','chest'],['chest','head','head']];
 for(const s of sides){
  const name=k=>s+'_'+k;
@@ -147,8 +177,13 @@ function draw(){
   line(project([cx+v,0,cz-2.5]),project([cx+v,0,cz+2.5]),c,1);
   line(project([cx-2.5,0,cz+v]),project([cx+2.5,0,cz+v]),c,1);
  }
- if(!j.pelvis)return;
- ctx.lineCap='round';
+  if(!j.pelvis)return;
+  ctx.lineCap='round';
+  if(pinned){
+   ctx.save();ctx.setLineDash([6,6]);ctx.globalAlpha=.7;
+   for(const [a,b] of bones)line(project(pinned.joints[a]),project(pinned.joints[b]),colors.lavender,3);
+   ctx.restore();
+  }
  const segs=bones.map(([a,b,r])=>{
    const driven=current.segments?current.segments[r]?.source==='sensor':current.inputs[r]!=null;
    return [project(j[a]),project(j[b]),driven?colors.bamboo:colors.lavender,b];
@@ -166,8 +201,17 @@ function draw(){
  if(current.inputs.hip!=null)circle(root,radius,colors.bamboo);
  else{ctx.fillStyle=colors.lavender;ctx.fillRect(root[0]-radius,root[1]-radius,2*radius,2*radius)}
 }
+const labels={missing_board:'No board',missing_sensor:'No sensor',offline:'Offline',stale:'Stale',sensor_error:'Sensor error',recovering:'Recovering',waiting:'Waiting'};
 function show(f){
- current=f;
+  current=f;
+  if(!live){
+   $('pin').disabled=!pinned&&!f?.joints.pelvis;
+   if(pinned){
+    const joints=Object.keys(pinned.joints);
+    const rms=f?.joints.pelvis?Math.sqrt(joints.reduce((sum,key)=>sum+f.joints[key].reduce((d,v,i)=>d+(v-pinned.joints[key][i])**2,0),0)/joints.length):null;
+    $('difference').textContent='Dashed pose: frame '+pinned.number+' · '+(rms===null?'Current pose unavailable':(1000*rms).toFixed(1)+' mm joint RMS displacement');
+   }
+  }
  const state=f?.status||'offline';
  const status=({waiting:'Waiting for sensors',moving:'Hold still',calibrating:'Calibrating',tracking:'Tracking',partial:'Partial tracking',lost:'Signal lost',offline:'Disconnected'})[state];
  if($('status').textContent!==status)$('status').textContent=status;
@@ -176,7 +220,6 @@ function show(f){
  $('hint').textContent=!f?'Waiting for the local server.':state==='lost'?'No fresh orientations. Check the tracker connection.':!f.joints.head?'Stand straight with feet forward and arms relaxed at your sides.':(f.anchored?'Head position anchored.':'Floor-relative position.')+' '+(f.hand_ik.some(Boolean)?'Hand targets active.':'Untracked limbs follow the body model.');
  const inputs=f?.inputs||{},issues=f?.input_issues||{};
  const names=[...new Set([...Object.keys(inputs),...Object.keys(issues)])].sort();
- const labels={missing_board:'No board',missing_sensor:'No sensor',offline:'Offline',stale:'Stale',sensor_error:'Sensor error',recovering:'Recovering',waiting:'Waiting'};
  $('count').textContent=names.filter(name=>!issues[name]).length+' / '+names.length+' ready';
  $('inputs').replaceChildren(...names.map(name=>{
     const row=document.createElement('div');row.className='row';
@@ -191,11 +234,73 @@ function show(f){
  draw();
 }
 function clock(ms){const n=Math.floor(ms/1000);return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')+'.'+Math.floor(ms%1000/100)}
+function replayHealth(){
+ const sensors=new Map(),faults=[],bins=Math.min(160,frames.length);
+ function sensor(name){
+  if(!sensors.has(name))sensors.set(name,{ready:0,issues:new Map(),starts:[],track:new Uint8Array(bins)});
+  return sensors.get(name);
+ }
+ frames.forEach((frame,i)=>{
+  const bin=Math.min(bins-1,Math.floor(i*bins/Math.max(1,frames.length-1)));
+  for(const name in frame.inputs){
+   if(frame.input_issues?.[name])continue;
+   const s=sensor(name);
+   s.ready++;
+   if(!s.track[bin])s.track[bin]=1;
+  }
+  for(const name in frame.input_issues){
+   const s=sensor(name),reason=frame.input_issues[name];
+   s.track[bin]=2;
+   s.issues.set(reason,(s.issues.get(reason)||0)+1);
+   if(frames[i-1]?.input_issues?.[name]!==reason){
+    s.starts.push(i);
+    if(faults[faults.length-1]!==i)faults.push(i);
+   }
+  }
+ });
+ return {sensors,faults};
+}
+function lowerBound(list,value){
+ let lo=0,hi=list.length;
+ while(lo<hi){
+  const mid=Math.floor((lo+hi)/2);
+  if(list[mid]<value)lo=mid+1;else hi=mid;
+ }
+ return lo;
+}
+function healthRows(sensors,jump){
+ $('history').hidden=!sensors.size;
+ for(const name of [...sensors.keys()].sort()){
+  const {ready,issues,starts,track}=sensors.get(name),role=name.replaceAll('_',' ');
+  const group=document.createElement('div'),row=document.createElement('div'),bar=document.createElement('div'),summary=document.createElement('div');
+  group.setAttribute('role','group');group.setAttribute('aria-label',role);
+  row.className='row';row.textContent=role;
+  if(starts.length){
+   const button=document.createElement('button');
+   button.textContent='Next issue ('+starts.length+')';
+   button.setAttribute('aria-label',button.textContent+' for '+role);
+   button.onclick=()=>jump(starts);
+   row.append(button);
+  }
+  const colors=['var(--line)','var(--bamboo)','var(--lavender)'],stops=[];
+  for(let a=0,b;a<track.length;a=b){
+   b=a+1;
+   while(b<track.length&&track[b]===track[a])b++;
+   stops.push(`${colors[track[a]]} ${100*a/track.length}% ${100*b/track.length}%`);
+  }
+  bar.className='track';
+  bar.style.background=stops.length===1?colors[track[0]]:`linear-gradient(to right,${stops.join(',')})`;
+  const counts=[`${ready} / ${frames.length} frames ready`];
+  for(const [reason,count] of issues)counts.push(`${labels[reason]||reason}: ${count}`);
+  summary.className='muted';summary.textContent=counts.join(' · ');
+  group.append(row,bar,summary);$('tracks').append(group);
+ }
+}
 try{const saved=localStorage.getItem('slime-panda-theme');if(['Light','Dark','System'].includes(saved))$('theme').value=saved}catch{}
 $('theme').onchange=()=>{theme();try{localStorage.setItem('slime-panda-theme',$('theme').value)}catch{}};
 dark.onchange=theme;theme();
 if(live||!frames.length){
- for(const id of ['seek','play','speed','prev','next'])$(id).hidden=true;
+ for(const id of ['timeline','play','speed','prev','next'])$(id).hidden=true;
  async function poll(){
   try{const f=await (await fetch('/frame',{cache:'no-store',signal:AbortSignal.timeout(1000)})).json();show(f);$('time').textContent='Session  '+clock((f?.us||0)/1000)}
   catch{show(null)}
@@ -204,28 +309,71 @@ if(live||!frames.length){
  if(live)poll();else $('status').textContent='No frames';
 }else{
  const end=frames.length-1,stamp=i=>(frames[i].us-frames[0].us)/1000,duration=stamp(end);
+ const {sensors,faults}=replayHealth();
+ function description(i){
+  const issues=Object.entries(frames[i].input_issues||{}).map(([name,reason])=>name.replaceAll('_',' ')+': '+(labels[reason]||reason));
+  return `Frame ${i+1} at ${clock(stamp(i))}`+(issues.length?' · '+issues.join(', '):'');
+ }
  let index=0;
  function display(i){
   index=i;$('seek').value=i;
   $('time').textContent=clock(elapsed)+' / '+clock(duration);
-  if(current!==frames[i])show(frames[i]);
+  if(current!==frames[i]){
+   if($('issueInfo').textContent)$('issueInfo').textContent='';
+   $('seek').setAttribute('aria-valuetext',description(i));
+   $('tracks').style.setProperty('--position',100*i/(end||1)+'%');
+   show(frames[i]);
+  }
  }
  function play(on){
   playing=on;last=performance.now();$('play').textContent=playing?'Pause':'Play';
  }
- function step(i){
-  play(false);i=Math.max(0,Math.min(end,i));elapsed=stamp(i);display(i);
- }
+  function step(i){
+   play(false);i=Math.max(0,Math.min(end,i));elapsed=stamp(i);display(i);
+  }
+  $('comparison').hidden=false;
+  $('pin').onclick=()=>{
+   play(false);
+   pinned=pinned?null:{number:index+1,joints:current.joints};
+   $('pin').setAttribute('aria-pressed',Boolean(pinned));
+   $('pin').textContent=pinned?'Clear pinned pose':'Pin current pose';
+   if(!pinned)$('difference').textContent='Compare a solved frame with another moment in the replay.';
+   show(current);
+  };
  $('seek').max=end;$('seek').oninput=e=>step(+e.target.value);
- const faults=[];
- for(let i=0;i<frames.length;i++){
-  const previous=frames[i-1]?.input_issues||{};
-  if(Object.entries(frames[i].input_issues||{}).some(([name,reason])=>previous[name]!==reason))faults.push(i);
+ function inspect(i){
+  step(i);$('issueInfo').textContent=description(i);
  }
+ function jump(list){inspect(list[lowerBound(list,index+1)]??list[0])}
+ healthRows(sensors,jump);
  if(faults.length){
-  $('fault').hidden=false;
+  const markers=$('markers');
+  markers.hidden=$('navigation').hidden=$('legend').hidden=false;
   $('fault').textContent='Next input issue ('+faults.length+')';
-  $('fault').onclick=()=>step(faults.find(i=>i>index)??faults[0]);
+  $('fault').onclick=()=>jump(faults);
+  $('previousFault').onclick=()=>inspect(faults[lowerBound(faults,index)-1]??faults[faults.length-1]);
+  // Partition the frame axis into finger-sized targets, retaining exact event indices.
+  let columns=0;
+  function layoutMarkers(){
+   const n=Math.max(1,Math.min(32,Math.floor(markers.clientWidth/32)));
+   if(n===columns)return;
+   columns=n;
+   const buttons=[];
+   for(let a=0,b;a<faults.length;a=b){
+    const x=faults[a]*n/(end||1),col=Math.min(n-1,Math.floor(x));
+    b=!end||col===n-1?faults.length:lowerBound(faults,Math.ceil((col+1)*end/n));
+    const button=document.createElement('button'),count=b-a,first=faults[a],last=faults[b-1];
+    button.style.left=100*col/n+'%';button.style.width=100/n+'%';
+    button.style.setProperty('--at',100*(x-col)+'%');
+    if(count>1)button.className='group';
+    button.title=count===1?description(first):`${count} issue frames, ${clock(stamp(first))} to ${clock(stamp(last))}. Cycle through group. First: ${description(first)}`;
+    button.setAttribute('aria-label',button.title);
+    button.onclick=()=>inspect(index>=first&&index<last?faults[lowerBound(faults,index+1)]:first);
+    buttons.push(button);
+   }
+   markers.replaceChildren(...buttons);
+  }
+  layoutMarkers();new ResizeObserver(layoutMarkers).observe(markers);
  }
  $('prev').onclick=()=>step(index-1);$('next').onclick=()=>step(index+1);
  $('play').onclick=()=>play(!playing);

@@ -187,6 +187,21 @@ fn arm(start: V, goal: V, pole: V, a: f64, b: f64) -> (V, V) {
     (elbow, start + axis * d)
 }
 
+// Project onto the closest point of the permitted circular arc. Clamping
+// signed atan2 directly sends -179° to extension, while +179° folds the leg.
+fn knee_bend(down: V) -> f64 {
+    const MAX: f64 = 155_f64.to_radians();
+    if down.y.hypot(down.z) < 1e-8 {
+        return 0.;
+    }
+    let angle = down.z.atan2(-down.y);
+    if angle < MAX * 0.5 - std::f64::consts::PI {
+        MAX
+    } else {
+        angle.clamp(0., MAX)
+    }
+}
+
 // Without a foot IMU, retain pelvis heading but keep the sole level.
 // The twist about Y is undefined for a fully inverted pelvis; use its
 // projected forward direction in that case.
@@ -224,7 +239,7 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
         let shin = rot[4 + side].unwrap_or(thigh);
         // Project lower leg onto the thigh's sagittal plane. Forward thigh pitch is positive.
         let down = thigh.conjugate() * (shin * V::NEG_Y);
-        let bend = down.z.atan2(-down.y).clamp(0., 155_f64.to_radians());
+        let bend = knee_bend(down);
         frame.knee_deg[side] = bend.to_degrees();
         let joint = hip * V::X * (sign * d.hips / 2.);
         let knee = joint + thigh * V::NEG_Y * d.thigh;
@@ -311,8 +326,26 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
 }
 
 #[cfg(test)]
+mod pose_validation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn knee_projection_uses_nearest_arc_endpoint() {
+        assert_eq!(knee_bend(V::X), 0.);
+        for degrees in -1800i32..=1800 {
+            let down = Q::from_rotation_x(-(degrees as f64 / 10.).to_radians()) * V::NEG_Y;
+            let bend = knee_bend(down);
+            let max = 155_f64.to_radians();
+            assert!((0.0..=max).contains(&bend));
+            let cost = |a: f64| down.distance(Q::from_rotation_x(-a) * V::NEG_Y);
+            assert!(cost(bend) <= cost(0.).min(cost(max)) + 1e-10);
+            if degrees.abs() >= 1790 {
+                assert_eq!(bend, max);
+            }
+        }
+    }
     #[test]
     fn pelvic_lean_does_not_move_the_floor_in_sitting_and_crouching() {
         for (thigh, shin, lean) in [(90., 0., -20.), (65., -45., -30.), (0., 0., 15.)] {

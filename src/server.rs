@@ -325,6 +325,8 @@ pub fn run(opts: Options) -> Result<()> {
         let mut deadline = TICK;
         let mut prev = 0;
         let mut ticks = 0;
+        let mut snapshots = Vec::new();
+        let mut bytes = Vec::new();
         loop {
             let elapsed = start.elapsed().as_micros() as u64;
             if deadline > elapsed {
@@ -340,11 +342,10 @@ pub fn run(opts: Options) -> Result<()> {
                 || ui.is_finished()
                 || (opts.capture.is_some() && disk.is_finished());
             let report = us - prev >= 1_000_000 || done;
-            let snapshots = state
-                .boards
-                .iter_mut()
-                .map(|(&id, b)| b.snapshot(id, us))
-                .collect::<Vec<_>>();
+            for (index, (&id, b)) in state.boards.iter_mut().enumerate() {
+                b.snapshot_at(id, us, &mut snapshots, index);
+            }
+            snapshots.truncate(state.boards.len());
             let mut samples = if report {
                 std::mem::take(&mut state.ingress_us)
             } else {
@@ -363,7 +364,8 @@ pub fn run(opts: Options) -> Result<()> {
                     if b.poses.is_empty() {
                         continue;
                     }
-                    let bytes = serde_json::to_vec(b).expect("serializable snapshot");
+                    bytes.clear();
+                    serde_json::to_writer(&mut bytes, b).expect("serializable snapshot");
                     if sock.send_to(&bytes, *addr).is_err() {
                         shared.lock().unwrap().send_errors += 1;
                     }
@@ -381,7 +383,7 @@ pub fn run(opts: Options) -> Result<()> {
                     malformed,
                     dropped_records,
                     send_errors,
-                    boards: snapshots,
+                    boards: std::mem::take(&mut snapshots),
                 };
                 let _ = dash.try_send(d);
                 ticks = 0;

@@ -17,6 +17,16 @@ pub(super) struct Comparison {
     biased_reference: Errors,
     shifted_reference: Errors,
     reference_outage: Errors,
+    held_out: HeldOut,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+struct HeldOut {
+    true_turn: Errors,
+    shifted_during_turn: Errors,
+    slow_slip: Errors,
+    imu_step: Errors,
+    drift_across_gap: Errors,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -30,6 +40,10 @@ struct Errors {
     preserve_thigh_rms_mm: f64,
     referenced_rms_mm: f64,
     aligned_reference_rms_mm: f64,
+    gated_reference_rms_mm: f64,
+    gated_peak_mm: f64,
+    gated_rejections: u32,
+    gated_fallback_ticks: u32,
     reference_updates: u32,
     reference_fallback_ticks: u32,
 }
@@ -62,6 +76,28 @@ impl HeadingReference {
             .last
             .map_or(thigh, |(_, angle)| Q::from_rotation_y(angle) * thigh);
         (corrected, observation.is_some(), self.last.is_none())
+    }
+}
+
+// Preserve a consistency check even after the applied correction expires:
+// a persistent step must not become trusted simply by waiting 30 ticks.
+#[derive(Default)]
+struct GatedReference {
+    filter: HeadingReference,
+    trusted: f64,
+}
+
+impl GatedReference {
+    fn correct(&mut self, tick: u64, thigh: Q, cue: Option<Q>) -> (Q, bool, bool) {
+        let consistent = cue.filter(|&axis| {
+            difference(thigh, axis)
+                .is_some_and(|delta| (delta - self.trusted).abs() <= 2_f64.to_radians())
+        });
+        let (corrected, updated, fallback) = self.filter.correct(tick, thigh, consistent);
+        if let Some((_, filtered)) = self.filter.last {
+            self.trusted = filtered;
+        }
+        (corrected, cue.is_some() && !updated, fallback)
     }
 }
 
@@ -126,6 +162,10 @@ struct Trial {
     vertical: bool,
     reference_bias_deg: f64,
     shift_deg: f64,
+    event_tick: Option<u64>,
+    slip_ticks: u64,
+    imu_step_deg: f64,
+    pivot: bool,
     outage: bool,
 }
 
@@ -133,9 +173,13 @@ fn trial(input: Trial) -> Errors {
     let mut report = Errors::default();
     let mut reference = HeadingReference::default();
     let mut aligned = HeadingReference::default();
+    let mut gated = GatedReference::default();
+    let event = input.event_tick.unwrap_or(500);
     let observe = |axis: Q, tick: f64| {
-        let jitter = 0.4 * (tick * 0.17).sin();
-        let shift = if tick >= 500. { input.shift_deg } else { 0. };
+        let frequency = if input.pivot { 0.23 } else { 0.17 };
+        let jitter = 0.4 * (tick * frequency).sin();
+        let progress = ((tick - event as f64 + 1.) / input.slip_ticks.max(1) as f64).clamp(0., 1.);
+        let shift = input.shift_deg * progress;
         Q::from_rotation_y((input.reference_bias_deg + shift + jitter).to_radians()) * axis
     };
     // Ten paired neutral samples preceding the trial. Assume that the IMU
@@ -150,7 +194,15 @@ fn trial(input: Trial) -> Errors {
         // Cross the ±180 degree heading boundary. The reference is analytic
         // forward kinematics and is unavailable to the corrections.
         let heading = Q::from_rotation_y((150. + 90. * t).to_radians());
-        let leg = Q::from_rotation_y((input.turn * t).to_radians()) * heading;
+        // A genuine turn relative to the hip, shared by both bones and cue.
+        let pivot = if input.pivot {
+            35. * (std::f64::consts::PI * ((t - 0.25) / 0.4).clamp(0., 1.))
+                .sin()
+                .powi(2)
+        } else {
+            0.
+        };
+        let leg = Q::from_rotation_y((input.turn * t + pivot).to_radians()) * heading;
         let bend = (5. * std::f64::consts::PI * t).sin().powi(2);
         let thigh = leg * Q::from_rotation_x((15. + 45. * bend).to_radians());
         let shin = leg
@@ -165,9 +217,15 @@ fn trial(input: Trial) -> Errors {
             measured[1] *= Q::from_rotation_y((8. * bend).to_radians());
         }
         for (i, q) in measured.iter_mut().enumerate() {
-            *q = Q::from_rotation_y((input.drift[i] * t).to_radians()) * *q;
+            let step = if tick >= event {
+                input.imu_step_deg
+            } else {
+                0.
+            };
+            *q = Q::from_rotation_y((input.drift[i] * t + step).to_radians()) * *q;
             if input.noisy {
-                *q *= noise(18_000 + tick, i);
+                let start = if input.pivot { 27_000 } else { 18_000 };
+                *q *= noise(start + tick, i);
             }
         }
         let [a, b] = measured;
@@ -179,9 +237,15 @@ fn trial(input: Trial) -> Errors {
         // world heading independently, with bounded error and no known drift.
         let cue = (tick % 10 == 0 && !(input.outage && (400..600).contains(&tick)))
             .then(|| observe(leg, tick as f64));
-        let (adjusted, _, _) =
-            aligned.correct(tick, a, cue.map(|q| Q::from_rotation_y(-offset) * q));
+        let paired = cue.map(|q| Q::from_rotation_y(-offset) * q);
+        let (adjusted, _, _) = aligned.correct(tick, a, paired);
         report.aligned_reference_rms_mm += error((adjusted, b)).powi(2);
+        let (checked, rejected, expired) = gated.correct(tick, a, paired);
+        let checked_error = error((checked, b));
+        report.gated_reference_rms_mm += checked_error.powi(2);
+        report.gated_peak_mm = report.gated_peak_mm.max(checked_error);
+        report.gated_rejections += u32::from(rejected);
+        report.gated_fallback_ticks += u32::from(expired);
         let (corrected, updated, fallback) = reference.correct(tick, a, cue);
         report.reference_updates += u32::from(updated);
         report.reference_fallback_ticks += u32::from(fallback);
@@ -203,6 +267,7 @@ fn trial(input: Trial) -> Errors {
         &mut report.preserve_thigh_rms_mm,
         &mut report.referenced_rms_mm,
         &mut report.aligned_reference_rms_mm,
+        &mut report.gated_reference_rms_mm,
     ] {
         *sum = (*sum / f64::from(report.ticks)).sqrt();
     }
@@ -214,7 +279,35 @@ pub(super) fn compare() -> Comparison {
         drift: [5., -3.],
         ..Default::default()
     };
+    let pivot = Trial {
+        pivot: true,
+        noisy: true,
+        reference_bias_deg: -3.,
+        event_tick: Some(367),
+        ..Default::default()
+    };
     Comparison {
+        held_out: HeldOut {
+            true_turn: trial(pivot),
+            shifted_during_turn: trial(Trial {
+                shift_deg: -5.,
+                ..pivot
+            }),
+            slow_slip: trial(Trial {
+                shift_deg: -5.,
+                slip_ticks: 400,
+                ..pivot
+            }),
+            imu_step: trial(Trial {
+                imu_step_deg: 5.,
+                ..pivot
+            }),
+            drift_across_gap: trial(Trial {
+                drift: [10., 10.],
+                outage: true,
+                ..pivot
+            }),
+        },
         shifted_reference: trial(Trial {
             shift_deg: 4.,
             ..Default::default()
@@ -289,7 +382,54 @@ fn distinguish_twist_and_report_ambiguous_cases() {
     assert_eq!(r.reference_outage.reference_fallback_ticks, 180);
     assert!(r.biased_reference.aligned_reference_rms_mm < 0.2);
     assert!(r.shifted_reference.aligned_reference_rms_mm > 3.);
+    assert!(r.shifted_reference.gated_peak_mm < 0.2);
+    assert_eq!(r.shifted_reference.gated_rejections, 50);
+    assert_eq!(r.shifted_reference.gated_fallback_ticks, 480);
+    for case in [
+        &r.common,
+        &r.noisy_opposite,
+        &r.reference_outage,
+        &r.biased_reference,
+    ] {
+        assert_eq!(case.gated_rejections, 0);
+        assert_eq!(case.gated_reference_rms_mm, case.aligned_reference_rms_mm);
+    }
     assert!(r.biased_reference.referenced_rms_mm > r.biased_reference.current_rms_mm + 1.);
+}
+
+#[test]
+fn held_out_motion_and_gate_failures() {
+    let h = compare().held_out;
+    let turn = h.true_turn;
+    assert_eq!(turn.gated_rejections, 0);
+    assert!(turn.gated_reference_rms_mm < turn.current_rms_mm + 0.1);
+    let shifted = h.shifted_during_turn;
+    assert_eq!(shifted.gated_rejections, 63);
+    assert_eq!(shifted.gated_fallback_ticks, 610);
+    assert!(shifted.gated_reference_rms_mm < shifted.aligned_reference_rms_mm * 0.6);
+    assert!(shifted.gated_reference_rms_mm < shifted.current_rms_mm + 0.1);
+
+    // Opposite steps in the cue and IMUs give the same relative discrepancy.
+    assert_eq!(h.imu_step.gated_rejections, shifted.gated_rejections);
+    for case in [h.imu_step, h.drift_across_gap] {
+        assert!(case.gated_fallback_ticks > 500);
+        assert!(case.gated_reference_rms_mm > case.aligned_reference_rms_mm + 2.);
+    }
+    assert_eq!(h.slow_slip.gated_rejections, 0);
+    assert!(h.slow_slip.gated_reference_rms_mm > h.slow_slip.current_rms_mm + 1.);
+}
+
+#[test]
+fn gate_recovers_only_when_consistent_after_expiry() {
+    let mut gate = GatedReference::default();
+    let q = Q::IDENTITY;
+    let good = Some(Q::from_rotation_y(0.02));
+    let bad = Some(Q::from_rotation_y(0.1));
+    let first = gate.correct(0, q, good);
+    assert_eq!(gate.correct(20, q, bad), (first.0, true, false));
+    assert_eq!(gate.correct(30, q, bad), (q, true, true));
+    assert_eq!(gate.correct(40, q, None), (q, false, true));
+    assert_eq!(gate.correct(50, q, good), first);
 }
 
 #[test]

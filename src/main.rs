@@ -1,6 +1,7 @@
 mod baseline;
 mod body;
 mod bridge;
+mod cmu;
 mod motion;
 mod space;
 use panda_protocol as protocol;
@@ -40,6 +41,16 @@ fn command_groups_are_unique() {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Score the knee constraint on a local CMU MotionBuilder BVH file
+    CmuCheck { input: PathBuf },
+    /// Compare clean and lossy six-board motion with seeded network faults
+    NetworkCheck {
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Ten virtual seconds per cycle per profile
+        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(1..=8640))]
+        cycles: u32,
+    },
     /// Run offline six-board motion, packet faults and bridge recovery (10 s per cycle)
     SoakCheck {
         #[arg(long,default_value_t=6,value_parser=clap::value_parser!(u32).range(1..=8640))]
@@ -273,6 +284,13 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::CmuCheck { input } => {
+            println!("{}", serde_json::to_string_pretty(&cmu::check(&input)?)?)
+        }
+        Command::NetworkCheck { seed, cycles } => println!(
+            "{}",
+            serde_json::to_string_pretty(&bridge::soak::network::run(seed, cycles)?)?
+        ),
         Command::SoakCheck { cycles } => println!(
             "{}",
             serde_json::to_string_pretty(&bridge::soak::run(cycles)?)?

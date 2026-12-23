@@ -32,6 +32,15 @@ The fixture uses blocking reads and writes. `--stress` injects write refusals be
 
 Publication checks the age of the headset observation used in the solve even when a newer observation has arrived. A refused initial BUSY remains pending until accepted or replaced by fresh motion. Initial invalidations have priority; subsequent retries rotate with motion. Negotiation timeout discards cached identities and samples.
 
+### Offline lifecycle regressions
+
+Run `.\dev.cmd test --offline --locked --bin SlimePanda bridge::lifecycle` for the in-memory fault simulations in `src/bridge/lifecycle.rs`. The tests use virtual time and decode the output frames. They do not contact SteamVR.
+
+- The version must finish **before** one second from the first read or solver tick, whichever occurs first. A partial frame times out at 100 ms, including when only the writer is polled.
+- Only the latest solve in a session can provide motion. A new HMD observation or loss of HMD status invalidates that solve even at the same timestamp. At exactly 100 ms of sensor age, a blocked retry must invalidate the affected foot for a stale leg or foot input, and all three outputs for a stale hip or chest.
+- EOF mid-frame, corrupt lengths or payloads, oversized reads and incompatible versions are injected with registered devices and a pending write. The replacement peer must negotiate, complete neutral calibration and receive one registration per role at the new origin and heading. These checks cover local teardown; the previous peer may still hold its last valid pose after an abrupt disconnect.
+- Near-vertical head orientation defers initial alignment until a horizontal heading is available. Once calibrated, looking straight up preserves that heading. The mock applies its ±100 m per-axis input limit to each transformed tracker too. A foot beyond the limit receives BUSY independently of the other roles. This limit checks coordinate sanity only.
+
 ### Independent wire fixtures
 
 `tools/BridgeReference.java` generates five framed examples using the generated classes of the [same JAR as the parser comparison](server.md#offline-reference-benchmark). Only generated message classes are used. The Java runtime emitted a deprecation warning for protobuf's `sun.misc.Unsafe` use. With `$jdk` and `$jar` from that guide:

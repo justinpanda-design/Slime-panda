@@ -10,6 +10,9 @@ use glam::{DQuat as Q, DVec3 as V};
 use panda_bridge::{Device, Event, Position, Status, VERSION, Version, receive, send};
 use serde::Serialize;
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
+mod lifecycle;
 mod pipes;
 pub(crate) mod soak;
 pub(crate) mod stance;
@@ -20,6 +23,7 @@ const OK: i32 = 1;
 const BUSY: i32 = 2;
 const FULL: i32 = 3;
 const EXPIRY: u64 = 100_000;
+const MAX_COORD_M: f64 = 100.;
 const INPUTS: [(i32, &str); 3] = [(19, "mock-head"), (11, "mock-left"), (12, "mock-right")];
 const OUTPUTS: [(&str, &str); 3] = [
     ("hip", "pelvis"),
@@ -45,7 +49,7 @@ fn position(id: i32, pose: Pose, source: Option<i32>) -> Position {
 
 fn decode_pose(p: &Position) -> Option<Pose> {
     let v = V::new(p.x? as f64, p.y? as f64, p.z? as f64);
-    if v.abs().max_element() > 100. {
+    if v.abs().max_element() > MAX_COORD_M {
         return None;
     }
     Pose::new(v, Q::from_array([p.qx, p.qy, p.qz, p.qw].map(f64::from))).ok()
@@ -65,6 +69,7 @@ impl Input {
 }
 
 struct Solved {
+    id: u64,
     frame: Frame,
     // The observation used by this solve, independent of later driver input.
     head_at: Option<u64>,
@@ -80,8 +85,19 @@ struct Session {
     writer: Writer,
     alignment: Option<Alignment>,
     started: bool,
+    current_solve: Option<u64>,
 }
 impl Session {
+    fn check_deadlines(&mut self, us: u64) -> Result<()> {
+        self.check_partial(us)?;
+        let start = *self.first_tick.get_or_insert(us);
+        if !self.negotiated && us.saturating_sub(start) >= 1_000_000 {
+            *self = Self::default();
+            anyhow::bail!("driver version announcement timed out");
+        }
+        Ok(())
+    }
+
     fn check_partial(&mut self, us: u64) -> Result<()> {
         if self
             .partial_since
@@ -96,7 +112,7 @@ impl Session {
     // Call only on a completed read. A zero-length read is EOF. WouldBlock
     // simply advances the solver tick without feeding a chunk.
     fn input(&mut self, us: u64, mut chunk: &[u8]) -> Result<bool> {
-        self.check_partial(us)?;
+        self.check_deadlines(us)?;
         let result = (|| {
             ensure!(!chunk.is_empty(), "driver disconnected");
             ensure!(chunk.len() <= 4096, "driver input exceeds read budget");
@@ -143,6 +159,7 @@ impl Session {
                     if input.id == Some(d.id) && selected != Some(index) {
                         *input = Input::default();
                         if index == 0 {
+                            self.current_solve = None;
                             self.alignment = None;
                             self.started = false;
                         }
@@ -159,6 +176,9 @@ impl Session {
                 }
             }
             Event::Status(s) => {
+                if s.id == 0 && s.state != OK {
+                    self.current_solve = None;
+                }
                 if let Some(input) = self.inputs.iter_mut().find(|i| i.id == Some(s.id)) {
                     input.ok = s.state == OK;
                     if !input.ok {
@@ -167,6 +187,9 @@ impl Session {
                 }
             }
             Event::Position(p) => {
+                if p.id == 0 {
+                    self.current_solve = None;
+                }
                 if let Some(input) = self.inputs.iter_mut().find(|i| i.id == Some(p.id)) {
                     input.latest = if input.ok && p.source == Some(FULL) {
                         decode_pose(&p).map(|pose| (us, pose))
@@ -180,19 +203,17 @@ impl Session {
     }
 
     fn step(&mut self, us: u64, boards: &[Snapshot], solver: &mut Solver) -> Result<Solved> {
-        self.check_partial(us)?;
-        let start = *self.first_tick.get_or_insert(us);
-        if !self.negotiated && us.saturating_sub(start) >= 1_000_000 {
-            *self = Self::default();
-            anyhow::bail!("driver version announcement timed out");
-        }
+        self.check_deadlines(us)?;
         let head = self.inputs[0].fresh(us).filter(|_| self.negotiated);
         let mut anchors = Anchors::default();
-        if let Some(head) = head {
+        if self.alignment.is_none() {
+            // A validated pose can still lack a horizontal heading.
+            self.alignment = head.and_then(|pose| Alignment::from_head(pose).ok());
             if self.alignment.is_none() {
-                self.alignment = Some(Alignment::from_head(head)?);
+                self.started = false;
             }
-            let alignment = self.alignment.as_ref().unwrap();
+        }
+        if let (Some(head), Some(alignment)) = (head, &self.alignment) {
             let point = |p| alignment.anchor(p, V::ZERO).to_array();
             anchors.head = Some(point(head));
             anchors.left_hand = self.inputs[1].fresh(us).map(point);
@@ -205,11 +226,14 @@ impl Session {
         // during temporary tracking loss. Board epoch changes restart calibration.
         if matches!(frame.status, "waiting" | "moving" | "calibrating") {
             self.alignment = None;
-            if head.is_none() {
-                self.started = false;
-            }
         }
+        // Timestamps can coincide across reads and solves. Only the latest
+        // solve in this session may supply motion, including on write retry.
+        static NEXT_SOLVE: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_SOLVE.fetch_add(1, Ordering::Relaxed);
+        self.current_solve = Some(id);
         Ok(Solved {
+            id,
             frame,
             head_at: self.inputs[0].latest.map(|(at, _)| at),
         })
@@ -220,6 +244,7 @@ impl Session {
     fn joint(&self, now: u64, solved: &Solved, index: usize) -> Option<V> {
         let frame = &solved.frame;
         if !self.negotiated
+            || self.current_solve != Some(solved.id)
             || !frame.anchored
             || now.checked_sub(frame.us)? >= EXPIRY
             || now.checked_sub(solved.head_at?)? >= EXPIRY
@@ -256,11 +281,12 @@ impl Session {
             Q::from_array(solved.frame.segments.get(role)?.world_xyzw),
         )
         .ok()?;
-        Some(
-            self.alignment
-                .as_ref()?
-                .tracker(segment, V::ZERO, Q::IDENTITY),
-        )
+        let pose = self
+            .alignment
+            .as_ref()?
+            .tracker(segment, V::ZERO, Q::IDENTITY);
+        (pose.position.is_finite() && pose.position.abs().max_element() <= MAX_COORD_M)
+            .then_some(pose)
     }
 
     // Pull only the current frame. No queue of old poses to drain after a stall.
@@ -271,6 +297,7 @@ impl Session {
         new_batch: bool,
         out: &mut impl Write,
     ) -> Result<()> {
+        self.check_partial(now)?;
         let current = std::array::from_fn(|i| self.candidate(now, frame, i));
         if let Err(e) = self.writer.pump(now, current, new_batch, out) {
             *self = Self::default();
@@ -532,6 +559,17 @@ struct Engine {
 }
 
 impl Engine {
+    fn new(stress: bool) -> Result<Self> {
+        Ok(Self {
+            session: Session::default(),
+            solver: Solver::build(&Config::default(), &synthetic_roles(8), true)?,
+            boards: std::array::from_fn(|_| Board::default()),
+            snapshots: Vec::with_capacity(8),
+            stress,
+            start: 0,
+        })
+    }
+
     fn tick(&mut self, ms: u64, input: &[u8], fragment: usize, output: &mut Vec<u8>) -> Result<()> {
         let us = self.start + ms * 1000;
         let mut batch = false;
@@ -601,14 +639,7 @@ pub fn check(stress: bool, pipes: bool) -> Result<Report> {
         stress,
         ..Default::default()
     };
-    let mut engine = Engine {
-        session: Session::default(),
-        solver: Solver::build(&Config::default(), &synthetic_roles(8), true)?,
-        boards: std::array::from_fn(|_| Board::default()),
-        snapshots: Vec::with_capacity(8),
-        stress,
-        start: 0,
-    };
+    let mut engine = Engine::new(stress)?;
     for yaw in [std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2] {
         let heading = Q::from_rotation_y(yaw);
         let delayed = stress && report.sessions == 0;

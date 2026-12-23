@@ -38,6 +38,27 @@ fn baseline_identifies_short_capture_and_recorder_drops() {
 }
 
 #[test]
+fn network_profiles_include_clean_and_combined_controls() {
+    let out = cli()
+        .args(["network-check", "--cycles", "1", "--seed", "7"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["seed"], 7);
+    let profiles = v["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 9);
+    assert_eq!(profiles[0]["available_fraction"], 1.);
+    assert_eq!(profiles[8]["blackout_drops"], 180);
+    assert_eq!(profiles[8]["loss_percent"], 30);
+    assert_eq!(profiles[8]["scored_ankles"], 8300);
+}
+
+#[test]
 fn soak_reports_repeated_fault_recovery() {
     let out = cli()
         .args(["soak-check", "--cycles", "2"])

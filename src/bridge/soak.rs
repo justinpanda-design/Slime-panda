@@ -2,6 +2,7 @@
 use super::*;
 use crate::Packet;
 use std::time::Instant;
+pub(crate) mod network;
 
 #[derive(Default, Debug, PartialEq, Serialize)]
 struct Counts {
@@ -146,11 +147,10 @@ pub(crate) fn run(cycles: u32) -> Result<Report> {
         if batch {
             stance::headset(&mut session, us, m.head, &mut bytes)?;
         }
-        snapshots.clear();
         for (i, b) in boards.iter_mut().enumerate() {
             let id = i as u16 + 1;
             feed(b, id, us, ms, m.pitch[i]);
-            snapshots.push(b.snapshot(id, us));
+            b.snapshot_at(id, us, &mut snapshots, i);
         }
         let solve = session.step(us, &snapshots, &mut solver)?;
         let usable = us >= 500_000

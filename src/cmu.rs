@@ -1,0 +1,287 @@
+//! Offline validation for Bruce Hahne's CMU MotionBuilder conversion only.
+//! Retarget the two limb directions to 44 cm each. Strip translation so
+//! hip placement, actor scale and the floor cannot affect the comparison.
+use crate::body::{self, Anchors, Dimensions, Frame};
+use anyhow::{Context, Result, ensure};
+use glam::{DQuat as Q, DVec3 as V, EulerRot};
+use serde::Serialize;
+use std::{io::Read, path::Path};
+
+#[derive(Default, Serialize)]
+pub(crate) struct Scores {
+    frames: usize,
+    ideal: Errors,
+    shin_yaw_5deg: Errors,
+}
+
+#[derive(Default, Serialize)]
+struct Errors {
+    signed_clamp_rms_mm: f64,
+    endpoint_changes: usize,
+    current_rms_mm: f64,
+    current_peak_mm: f64,
+    limited_swing_rms_mm: f64,
+    wider_hinge_rms_mm: f64,
+    direct_rms_mm: f64,
+}
+
+impl Errors {
+    fn add(&mut self, thigh: Q, shin: Q, expected: V) {
+        let mut rot = [None; 13];
+        // Co-rotate the pelvis with the thigh to isolate the knee constraint.
+        rot[0] = Some(thigh);
+        rot[2] = Some(thigh);
+        rot[4] = Some(shin);
+        let mut f = Frame::new(0);
+        body::solve(&mut f, &rot, Dimensions::default(), Anchors::default());
+        let joint = |key: &str| V::from_array(f.joints[key]);
+        let actual = joint("left_ankle") - joint("left_hip");
+        let local = thigh.conjugate() * (shin * V::NEG_Y);
+        let old = local.z.atan2(-local.y).clamp(0., 155_f64.to_radians());
+        self.endpoint_changes += usize::from((old.to_degrees() - f.knee_deg[0]).abs() > 1.);
+        let previous = thigh * (V::NEG_Y + Q::from_rotation_x(-old) * V::NEG_Y) * 0.44;
+        self.signed_clamp_rms_mm += (previous.distance(expected) * 1000.).powi(2);
+        let error = actual.distance(expected) * 1000.;
+        self.current_rms_mm += error * error;
+        self.current_peak_mm = self.current_peak_mm.max(error);
+        // Allow up to 5 degrees of residual swing away from the hinge.
+        let constrained = (joint("left_ankle") - joint("left_knee")).normalize();
+        let raw = shin * V::NEG_Y;
+        let arc = Q::from_rotation_arc(constrained, raw);
+        let weight = (5_f64.to_radians() / arc.to_scaled_axis().length().max(1e-9)).min(1.);
+        let limited = Q::IDENTITY.slerp(arc, weight) * constrained;
+        let score = |v: V| (((thigh * V::NEG_Y + v) * 0.44).distance(expected) * 1000.).powi(2);
+        self.limited_swing_rms_mm += score(limited);
+        self.direct_rms_mm += score(raw);
+        // Compare extra sagittal travel without admitting lateral yaw.
+        let angle = local.z.atan2(-local.y);
+        let widened = if angle < (-100_f64).to_radians() {
+            165_f64.to_radians()
+        } else {
+            angle.clamp((-5_f64).to_radians(), 165_f64.to_radians())
+        };
+        self.wider_hinge_rms_mm += score(thigh * Q::from_rotation_x(-widened) * V::NEG_Y);
+    }
+    fn finish(&mut self, count: usize) {
+        for sum in [
+            &mut self.signed_clamp_rms_mm,
+            &mut self.current_rms_mm,
+            &mut self.limited_swing_rms_mm,
+            &mut self.wider_hinge_rms_mm,
+            &mut self.direct_rms_mm,
+        ] {
+            *sum = (*sum / count as f64).sqrt();
+        }
+    }
+}
+
+pub(crate) fn check(path: &Path) -> Result<Scores> {
+    let mut text = String::new();
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    std::fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)?;
+    ensure!(text.len() as u64 <= LIMIT, "BVH exceeds 32 MiB");
+    parse(&text)
+}
+
+fn parse(text: &str) -> Result<Scores> {
+    let (header, data) = text.split_once("MOTION").context("missing MOTION")?;
+    ensure!(header.len() < 65536, "oversized hierarchy");
+    let mut tokens = header.split_whitespace();
+    ensure!(tokens.next() == Some("HIERARCHY"), "missing HIERARCHY");
+    let mut offsets = [V::ZERO; 11];
+    let names = [
+        "Hips",
+        "LHipJoint",
+        "LeftUpLeg",
+        "LeftLeg",
+        "LeftFoot",
+        "LeftToeBase",
+        "RHipJoint",
+        "RightUpLeg",
+        "RightLeg",
+        "RightFoot",
+        "RightToeBase",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        if i == 6 {
+            ensure!(
+                tokens.by_ref().take(4).eq(["End", "Site", "{", "OFFSET"]),
+                "missing toe site"
+            );
+            tokens.by_ref().take(3).for_each(drop);
+            ensure!(
+                tokens.by_ref().take(6).all(|t| t == "}"),
+                "unexpected left hierarchy"
+            );
+        }
+        let kind = if i == 0 { "ROOT" } else { "JOINT" };
+        ensure!(
+            tokens.by_ref().take(4).eq([kind, *name, "{", "OFFSET"]),
+            "expected CMU joint {name}"
+        );
+        for v in offsets[i].as_mut() {
+            *v = tokens.next().context("missing offset")?.parse()?;
+        }
+        ensure!(tokens.next() == Some("CHANNELS"), "missing channels");
+        if i == 0 {
+            ensure!(
+                tokens
+                    .by_ref()
+                    .take(4)
+                    .eq(["6", "Xposition", "Yposition", "Zposition"]),
+                "unexpected root"
+            );
+        } else {
+            ensure!(tokens.next() == Some("3"), "unexpected joint channels");
+        }
+        ensure!(
+            tokens
+                .by_ref()
+                .take(3)
+                .eq(["Zrotation", "Yrotation", "Xrotation"]),
+            "expected ZYX"
+        );
+    }
+    let mut lines = data.trim().lines();
+    let frames: usize = lines
+        .next()
+        .and_then(|s| s.strip_prefix("Frames:"))
+        .context("missing count")?
+        .trim()
+        .parse()?;
+    ensure!((2..=100_000).contains(&frames), "invalid frame count");
+    ensure!(
+        lines.next().is_some_and(|s| s.starts_with("Frame Time:")),
+        "missing frame time"
+    );
+    let mut result = Scores {
+        frames: frames - 1,
+        ..Default::default()
+    };
+    let mut row = [0_f64; 96];
+    for n in 0..frames {
+        let mut values = lines
+            .next()
+            .context("missing motion frame")?
+            .split_whitespace();
+        for v in &mut row {
+            *v = values.next().context("short frame")?.parse()?;
+            ensure!(v.is_finite() && v.abs() < 1e6, "invalid value");
+        }
+        ensure!(values.next().is_none(), "unexpected extra channels");
+        if n == 0 {
+            continue;
+        } // T-pose inserted by the converter
+        let rotation = |i: usize| {
+            let j = 3 + i * 3;
+            Q::from_euler(
+                EulerRot::ZYX,
+                row[j].to_radians(),
+                row[j + 1].to_radians(),
+                row[j + 2].to_radians(),
+            )
+        };
+        for i in [1, 6] {
+            let basis = Q::from_rotation_y(std::f64::consts::PI);
+            let upper = basis * rotation(0) * rotation(i) * rotation(i + 1);
+            let lower = upper * rotation(i + 2);
+            let direction = |v: V| -> Result<V> {
+                ensure!(
+                    v.is_finite() && (0.1..100.).contains(&v.length()) && v.y < 0.,
+                    "bad leg offset"
+                );
+                Ok(v.normalize())
+            };
+            let a = direction(offsets[i + 2])?;
+            let b = direction(offsets[i + 3])?;
+            let expected = (upper * a + lower * b) * 0.44;
+            // CMU faces +Z; convert the local lateral hinge axis as well
+            // as the world frame. Otherwise flexion reads as extension.
+            let thigh = upper * Q::from_rotation_arc(V::NEG_Y, a) * basis.conjugate();
+            let shin = lower * Q::from_rotation_arc(V::NEG_Y, b) * basis.conjugate();
+            result.ideal.add(thigh, shin, expected);
+            result.shin_yaw_5deg.add(
+                thigh,
+                Q::from_rotation_y(5_f64.to_radians()) * shin,
+                expected,
+            );
+        }
+    }
+    ensure!(lines.next().is_none(), "extra frames");
+    result.ideal.finish(2 * result.frames);
+    result.shin_yaw_5deg.finish(2 * result.frames);
+    Ok(result)
+}
+
+#[test]
+#[ignore = "requires the eight local CMU validation clips; see docs/pose-validation.md"]
+fn public_motion_corpus() -> Result<()> {
+    for id in [
+        "02_01", "36_02", "23_03", "22_03", "69_70", "111_03", "113_08", "141_32",
+    ] {
+        let file = format!("target/cmu-validation/{id}.bvh");
+        let report = check(Path::new(&file)).with_context(|| file)?;
+        println!("{id} {}", serde_json::to_string(&report)?);
+        assert!(report.frames > 100);
+        assert!(report.ideal.current_rms_mm <= report.ideal.signed_clamp_rms_mm + 1e-6);
+        assert!(report.ideal.direct_rms_mm < 1e-6);
+        assert!(report.ideal.limited_swing_rms_mm <= report.ideal.current_rms_mm + 1e-6);
+        assert!(report.shin_yaw_5deg.direct_rms_mm < 39.);
+    }
+    Ok(())
+}
+
+#[test]
+fn converted_clip_omits_t_pose_and_checks_both_sides() {
+    let mut clip = String::from(
+        "HIERARCHY ROOT Hips { OFFSET 0 0 0 CHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation\n",
+    );
+    for side in ["Left", "Right"] {
+        for name in [
+            format!("{}HipJoint", &side[..1]),
+            format!("{side}UpLeg"),
+            format!("{side}Leg"),
+            format!("{side}Foot"),
+            format!("{side}ToeBase"),
+        ] {
+            clip.push_str(&format!(
+                "JOINT {name} {{ OFFSET 0 -1 0 CHANNELS 3 Zrotation Yrotation Xrotation\n"
+            ));
+        }
+        clip.push_str("End Site { OFFSET 0 0 0 } } } } } }\n");
+    }
+    clip.push_str("}\nMOTION\nFrames: 2\nFrame Time: .0083333\n");
+    clip.push_str(&"0 ".repeat(96));
+    clip.push('\n');
+    let mut row = ["0"; 96];
+    row[14] = "60";
+    row[29] = "60";
+    clip.push_str(&row.join(" "));
+    let report = parse(&clip).unwrap();
+    assert_eq!(report.frames, 1);
+    assert!(report.ideal.current_peak_mm < 1e-6);
+    assert!(
+        (report.shin_yaw_5deg.direct_rms_mm
+            - 2. * 440. * 60_f64.to_radians().sin() * 2.5_f64.to_radians().sin())
+        .abs()
+            < 1e-6
+    );
+    assert!(parse(&clip.replace("Zrotation", "Xrotation")).is_err());
+    assert!(parse(&clip.replace("Frames: 2", "Frames: 3")).is_err());
+}
+
+#[test]
+fn flexion_axis_and_residual_swing() {
+    let thigh = Q::from_rotation_x(0.6);
+    let shin = Q::from_rotation_x(-0.4);
+    let expected = (thigh * V::NEG_Y + shin * V::NEG_Y) * 0.44;
+    let mut score = Errors::default();
+    score.add(thigh, shin, expected);
+    assert!(score.current_peak_mm < 1e-6);
+    score.add(thigh, Q::from_rotation_z(0.1) * shin, expected);
+    assert!(score.current_peak_mm < 2.);
+    assert!(score.limited_swing_rms_mm > score.current_rms_mm);
+    assert!(parse("HIERARCHY\nMOTION\nFrames: 2").is_err());
+}
