@@ -1,8 +1,8 @@
 # Seeded six-board network simulation
 
 `SlimePanda.exe network-check --cycles 60 --seed 20261223` runs nine
-standard trials plus four sharp reversal controls, each ten minutes long
-in virtual time. Each standard trial has
+standard trials, four sharp reversal controls and nine silence trials,
+each ten minutes long in virtual time. Each standard trial has
 the same seated bend, crouch and alternating step as [soak-check](solver.md#offline-reliability-check).
 Six boards send at 100 Hz. The headset is clean. A 500 Hz solver consumes
 actual board snapshots and checks ankle eligibility through the mock bridge.
@@ -15,7 +15,7 @@ draws per transmission select loss, delay and duplication; matching draws
 are reused across profiles. Delays are uniform in 2 ms steps up to 40 ms.
 A ring of 21 slots holds at most five transmissions per board per slot.
 Delayed packets can arrive out of order, including after the clean tail
-begins. The blackout drops all six boards' transmissions at 3,500–3,799 ms
+begins. The standard blackout drops all six boards' transmissions at 3,500–3,799 ms
 while the body is moving. Combined profiles also duplicate 1% of surviving
 packets at arrival. The simulation checks sequence acceptance, expiry,
 recovery and withholding of unmeasured foot orientations.
@@ -298,7 +298,141 @@ variants had the same peak to two decimal places.
 Both legs recovered 10 ms after each gap. Comparisons are paired within
 each row; earlier starts hide more of the reversal. Silence alone cannot
 identify the change in direction. Three peak regressions keep the shared
-hold offline. Partial outages and actual sensor timing remain open.
+hold offline. Actual sensor timing remains open.
+
+### What can be known during a reversal
+
+`same_history_allows_two_opposite_continuations` constructs the same
+receipt history through 5,790 ms for two triangular-motion variants. At
+5,800 ms the thigh either continues at 150°/s or reverses at that speed.
+With no new observation, at 5,880 ms the two possible ankle positions
+are 182.96 mm apart (0.44 m thigh, 24° separation). Any single point
+estimate has at least 91.48 mm error on one continuation by the triangle
+inequality. This bound applies to these two synthetic trajectories only.
+
+`network-check --cycles 2 --seed 42` now reports `strict_pairs`,
+`strict_rms_mm` and `strict_peak_mm` inside `reversal`. The existing
+strict preview requires all four chain receipts to be under 60 ms old.
+These fields score the unchanged baseline on the surviving subset:
+
+| Gap start ms | Baseline pairs / 100 | Strict pairs / 100 | Strict RMS / peak mm |
+|---:|---:|---:|---:|
+| 5740 | 30 | 0 | unavailable |
+| 5770 | 60 | 20 | 23.47 / 30.85 |
+| 5800 | 90 | 50 | 35.14 / 54.08 |
+| 5810 | 100 | 60 | 52.38 / 77.06 |
+| 5840 | 100 | 90 | 31.63 / 66.67 |
+
+At 5,740 ms and with 150 ms stationary heartbeats the strict preview
+loses the entire turn. Both error fields are `null` in that case.
+Withholding older observations can lower the measured peak while leaving
+the user without a pose. Production expiry remains unchanged.
+
+### Stopping and retracing during thigh silence (offline only)
+
+`silence_trials` contains `[schedule, profile]` pairs with a sharp turn,
+no random loss or delay and a schedule start (`begin`) in cycle ms.
+All profiles also score two experimental ankle estimates in `alternatives`
+overall and inside `reversal`, `outage` and `after_outage`. They use the
+baseline solve directly, so neither can extend eligibility, change recovery
+or produce a foot orientation. These are position experiments; there is no
+check that the adjusted ankle still fits the solved skeleton.
+
+For each side, save the eligible baseline ankle at each new thigh receipt.
+Clear history when the ankle or receipt age is missing. Blend from baseline
+at 30 ms of thigh silence to the following targets at 90 ms, limiting
+the correction to 40 mm before blending:
+
+- **Stop:** the ankle at the last receipt.
+- **Retrace:** the ankle three receipt intervals earlier (at most 50 ms
+  back; otherwise use stop). Stay at baseline if the two successive
+  three-interval displacements have negative dot product and span at most
+  100 ms. This guards against retracing an already observed turn.
+
+Both use only host times and past or current estimates. Neither sees
+the transmission clock, motion labels, gap schedule or reference positions.
+
+`.\dev.cmd test --release --locked --bin SlimePanda silence_comparison -- --nocapture`
+reproduces the following results (seed 42, two alternating cycles). Each
+cell lists **baseline / shared hold / stop / retrace** in mm on identical
+available moving ankles in the 100 ms turn window.
+
+| All-board gap start ms | Pairs / 100 | Turn RMS | Turn peak |
+|---:|---:|---:|---:|
+| 5740 | 30 | 61.63 / 43.64 / 61.41 / 91.05 | 73.46 / 58.59 / 75.80 / 98.69 |
+| 5770 | 60 | 16.14 / 22.38 / 18.35 / 29.17 | 30.85 / 42.72 / 32.79 / 37.49 |
+| 5800 | 90 | 55.40 / 67.41 / 54.84 / 36.64 | 89.20 / 111.55 / 93.24 / 58.82 |
+| 5810 | 100 | 73.02 / 83.97 / 72.39 / 56.03 | 112.08 / 134.36 / 116.12 / 81.78 |
+| 5840 | 100 | 38.05 / 36.98 / 38.35 / 38.05 | 78.71 / 75.74 / 79.25 / 78.71 |
+
+Retrace beat both references on RMS and peak at 5,800 and 5,810 ms.
+At 5,740 ms it moved away from the still-advancing ankle, raising peak
+by 25.23 mm over baseline. At 5,770 ms it had the highest RMS. Stop
+increased turn peak over baseline at every phase. An earlier unguarded
+retrace raised the 5,840 ms turn peak to 102.38 mm and the entire outage
+peak to 150.27 mm; the guard restored baseline (78.71 and 114.74 mm),
+still worse than shared hold (75.74 and 110.10 mm). This phase informed
+the guard. On the separate 3,500 ms crouch control, outage peaks were
+105.06 / 80.98 / 65.07 / 65.07 mm. Every all-board gap retained 180/600
+ankles and both legs qualified again 10 ms after the gap.
+
+### Partial outages and stationary suppression
+
+The same two-cycle test drops either the moving thigh alone at 5,800 ms
+or the left and right thighs independently at 5,770 and 5,820 ms. Each
+outage lasts 300 ms. The staggered window spans their 350 ms union.
+`paired_moving_ankles` counts the stepping side within each window.
+Other boards keep sending, so shared hold stays at baseline.
+
+| Schedule | Drops | Window ankles | Turn pairs / 100 | Turn RMS, same order | Turn peak, same order |
+|---|---:|---:|---:|---:|---:|
+| Moving thigh | 60 | 390/600 | 90 | 55.40 / 55.40 / 54.84 / 36.64 | 89.20 / 89.20 / 93.24 / 58.82 |
+| Staggered thighs | 120 | 270/700 | 80 | 47.37 / 47.37 / 47.67 / 46.31 | 104.36 / 104.36 / 104.36 / 93.61 |
+
+For the single thigh outage the unaffected leg retained all 300 samples.
+Both schedules recovered 10 ms after the last outage ended, with 190/200
+ankles in the next 100 ms.
+
+In [5,750, 6,050) ms the stationary trials skip unchanged pitch
+until a heartbeat is due. Five boards are stationary while the moving
+thigh keeps sending. Suppressed updates consume no sequence number;
+the simulator still draws three random values per nominal slot. Neither
+trial drops a transmitted packet. Calibration has already finished.
+
+| Heartbeat ms | Suppressed | Window ankles | Turn pairs / 100 | Turn RMS / peak mm, all four |
+|---:|---:|---:|---:|---:|
+| 50 | 240 | 600/600 | 100 | 6.31 / 22.00 |
+| 150 | 280 | 180/600 | 40 | 9.46 / 22.00 |
+
+At 150 ms the 100 ms expiry and recovery barrier remove both legs even
+while the moving thigh is fresh. The last heartbeat at 6,040 ms and the
+regular receipt at 6,050 ms allow immediate qualification at window end.
+Both trials retain 200/200 post-window ankles. The different turn RMS
+reflects which samples survive. Exact pitch equality and fixed heartbeats
+are synthetic assumptions; no firmware behavior was measured.
+
+### Delayed arrivals across the turn
+
+The `delayed_silence_comparison` release test repeats the seven outage
+schedules with seed 42, six cycles, 15% random loss, 0–40 ms delay and
+1% duplication. The gaps apply to transmissions; packets already in
+flight can still arrive during silence. Recovery is the worst wait for
+both legs after the last scheduled outage ends.
+
+| Outage and start ms | Turn pairs / 300 | Turn peak mm, baseline / shared / stop / retrace | Recovery ms |
+|---|---:|---:|---:|
+| All 5740 | 104 | 112.62 / 110.46 / 113.35 / 113.35 | 58 |
+| All 5770 | 187 | 46.43 / 50.93 / 46.60 / 46.60 | 70 |
+| All 5800 | 265 | 102.12 / 116.60 / 104.05 / 95.77 | 66 |
+| All 5810 | 265 | 114.78 / 127.99 / 114.60 / 114.32 | 64 |
+| All 5840 | 300 | 82.24 / 82.24 / 82.78 / 92.75 | 66 |
+| Moving thigh 5800 | 274 | 102.12 / 102.12 / 104.05 / 95.77 | 66 |
+| Staggered thighs 5770 / 5820 | 271 | 104.04 / 104.04 / 104.04 / 104.04 | 42 |
+
+At 5,810 ms retrace's advantage over baseline shrank to 0.46 mm.
+At 5,840 ms the guard failed to prevent a 10.51 mm regression against
+both references. Receipt spacing and the direction of past ankle motion
+cannot reliably identify an unseen turn. Keep both alternatives offline.
 
 ## Longer run and repeatability
 

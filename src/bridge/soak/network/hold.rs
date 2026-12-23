@@ -29,18 +29,26 @@ impl Weight {
 
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub(super) struct Window {
-    scored_ankles: u64,
-    paired_ankles: u64,
-    baseline_peak_mm: f64,
+    pub(super) scored_ankles: u64,
+    pub(super) paired_ankles: u64,
+    pub(super) paired_moving_ankles: u64,
+    pub(super) baseline_peak_mm: f64,
     held_peak_mm: f64,
-    shared_peak_mm: f64,
+    pub(super) shared_peak_mm: f64,
+    pub(super) alternatives: super::silence::Scores,
 }
 
 impl Window {
-    pub(super) fn score(&mut self, errors: Option<(f64, f64, f64)>) {
+    pub(super) fn finish(&mut self) {
+        self.alternatives.finish(self.paired_ankles);
+    }
+
+    pub(super) fn score(&mut self, errors: Option<(f64, f64, f64, [f64; 2])>, moving: bool) {
         self.scored_ankles += 1;
-        if let Some((baseline, held, shared)) = errors {
+        if let Some((baseline, held, shared, alternatives)) = errors {
+            self.alternatives.add(alternatives);
             self.paired_ankles += 1;
+            self.paired_moving_ankles += u64::from(moving);
             self.baseline_peak_mm = self.baseline_peak_mm.max(baseline);
             self.held_peak_mm = self.held_peak_mm.max(held);
             self.shared_peak_mm = self.shared_peak_mm.max(shared);
@@ -108,7 +116,7 @@ fn shared_hold_matches_sharp_turn_and_recovers_after_loss() -> anyhow::Result<()
 #[test]
 fn blackout_across_direction_change() -> anyhow::Result<()> {
     for start in [5740, 5770, 5800, 5810, 5840] {
-        let p = super::trial_at(42, 2, 0, 0, Some(start), true)?;
+        let p = super::trial_at(42, 2, 0, 0, Some(super::Gap::all(start)), true)?;
         let r = p.reversal;
         assert_eq!(p.outage.paired_ankles, 180);
         assert_eq!(p.worst_recovery_ms, 10);

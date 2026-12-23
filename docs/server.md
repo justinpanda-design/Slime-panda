@@ -51,6 +51,47 @@ The release build measured **0.4981 ms off** and **0.7226 ms on** per
 5,000 ticks, a median difference of **44.9 ns/tick**. Repeat the command
 above with `--release` before `--bin`. Profiling remains opt-in.
 
+### Combined recording and Motion Lab stress tests
+
+```powershell
+.\dev.cmd test --release --offline --locked --bin SlimePanda server:: -- --test-threads=1
+.\dev.cmd test --release --offline --locked --bin SlimePanda server::stress::combined_timing -- --ignored --exact --nocapture
+```
+
+Six virtual boards send type 17 rotations at 100 Hz each. They hold still
+for one second, then turn together. The harness decodes packets, updates
+the boards, takes 500 Hz snapshots and runs the body solver every tick.
+It mirrors the viewer-only path in `Live::update`: serialize a `Frame` to
+JSON every 16 ms and replace the single unread frame. It checks the final
+timestamp, input age and hip rotation, tracking status, segment count and
+each board's published update count.
+
+| Recorder | Virtual time | Rotations published | Recorded | Dropped | Frames serialized | Dashboard reports skipped |
+|---|---:|---:|---:|---:|---:|---:|
+| Concurrent | 3 s | 1,800 | 1,800 | 0 | 188 | 2 |
+| Paused until sender closes | 10 s | 6,000 | 2,048 | 3,952 | 625 | 9 |
+
+Both cases leave the one-slot dashboard unread until shutdown. The first
+report survives. The concurrent batch fits entirely in the capture queue
+even if the OS delays the worker. The paused case forces saturation without
+sleeping. After closing the sender, the test joins the recorder and compares
+the complete in-memory SVN2 stream against the accepted packets in order,
+including the exact `END` count. A separate short-write test exhausts a
+16-byte sink mid-record and checks that the worker error and subsequent
+disconnect are reported without counting a queue drop.
+
+The timing test runs one warm-up and 11 measured batches per case. Wall
+time includes worker startup, tick assertions, buffered recording to RAM,
+drain and join. It excludes final JSON and capture verification. There are
+no sockets, physical devices, disk writes, browser drawing or real-time
+pacing. The two workloads have different durations and record counts;
+these measurements cannot establish live frame rate or shutdown latency.
+
+Windows release, December 23, 2026: the concurrent batch took **3.3739 ms**
+median (3.3155–3.4630 ms); the paused batch took **11.3449 ms** median
+(11.0776–11.4591 ms). All nine active server tests passed. The combined
+timing test passed separately.
+
 ## Implementation and thresholds
 
 - `protocol.rs` decodes types 3, 10, 12, 15, 17, 19, 22, 23, 100 and 101 for the server. The v0.7.4 handshake uses a fixed zero and leaves the first real sequence free to start at zero. Require a nonzero, non-broadcast six-byte hardware ID. The recorder-only command still accepts anonymous devices. Handshake resets sensor state and replaces a previous endpoint; delayed data from the old endpoint is ignored. Like other unauthenticated discovery protocols, a spoofed handshake can disturb a session.

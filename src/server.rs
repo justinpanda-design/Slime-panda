@@ -8,6 +8,8 @@ use clap::Args;
 mod profile;
 mod shutdown;
 #[cfg(test)]
+mod stress;
+#[cfg(test)]
 mod tests;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -22,6 +24,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+const CAPTURE_CAPACITY: usize = 2048;
+const DASHBOARD_CAPACITY: usize = 1;
 
 #[derive(Args)]
 pub struct Options {
@@ -321,7 +326,7 @@ pub fn run(opts: Options) -> Result<()> {
             }
             Ok(())
         });
-        let (tx, rx) = mpsc::sync_channel(2048);
+        let (tx, rx) = mpsc::sync_channel(CAPTURE_CAPACITY);
         let record = capture.as_ref().map(|_| tx);
         let counters = &shared;
         let disk = scope.spawn(move || -> Result<()> {
@@ -341,7 +346,7 @@ pub fn run(opts: Options) -> Result<()> {
         // Signal even if spawning the dashboard or running a tick unwinds.
         let guard = shutdown::StopOnDrop(&stop);
         let net = scope.spawn(move || receiver.run(initial, save));
-        let (dash, view) = mpsc::sync_channel(1);
+        let (dash, view) = mpsc::sync_channel(DASHBOARD_CAPACITY);
         let ui = scope.spawn(move || {
             for d in view {
                 display(d, roles, opts.json);
