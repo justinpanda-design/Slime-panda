@@ -332,18 +332,25 @@ fn main() -> Result<()> {
             state,
         } => registry::assign(state, board, sensor, role)?,
         Command::Baseline { input } => {
-            let capture = recording::load_capture(&input)?;
+            let mut capture = recording::open(&input)?;
+            let mut analysis = baseline::Analysis::default();
+            while let Some(packet) = capture.next_packet()? {
+                analysis.push(&packet);
+            }
             println!(
                 "{}",
-                serde_json::to_string_pretty(&baseline::analyze(&capture))?
+                serde_json::to_string_pretty(
+                    &analysis.finish(capture.sim, capture.recorder_drops)
+                )?
             );
         }
         Command::Evaluate { input } => {
-            let (_, packets) = load(&input)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&tracking::evaluate(&packets))?
-            );
+            let mut capture = recording::open(&input)?;
+            let mut evaluation = tracking::Evaluation::default();
+            while let Some(packet) = capture.next_packet()? {
+                evaluation.push(&packet);
+            }
+            println!("{}", serde_json::to_string_pretty(&evaluation.finish())?);
         }
         Command::Record {
             bind,
@@ -397,11 +404,10 @@ fn main() -> Result<()> {
             recording::finish(w, 0)?;
         }
         Command::Play { input } => {
-            let (_, packets) = load(&input)?;
-            let base = packets[0].us;
+            let (mut packets, base, _) = recording::validated(&input)?;
             let start = Instant::now();
             let mut out = std::io::stdout().lock();
-            for p in packets {
+            while let Some(p) = packets.next_packet()? {
                 let target = Duration::from_micros(p.us - base);
                 if let Some(wait) = target.checked_sub(start.elapsed()) {
                     std::thread::sleep(wait);
@@ -410,11 +416,8 @@ fn main() -> Result<()> {
             }
         }
         Command::Replay { input } => {
-            let (sim, p) = load(&input)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report::analyze(sim, &p))?
-            );
+            let (_, report) = report::read(&input)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Bench { input, runs } => {
             let (sim, p) = load(&input)?;
@@ -431,10 +434,10 @@ fn main() -> Result<()> {
             baseline,
             candidate,
         } => {
-            let (a, x) = load(&baseline)?;
-            let (b, y) = load(&candidate)?;
+            let (a, x) = report::read(&baseline)?;
+            let (b, y) = report::read(&candidate)?;
             ensure!(a == b, "capture types differ");
-            report::compare(report::analyze(a, &x), report::analyze(b, &y))?;
+            report::compare(x, y)?;
         }
     }
     Ok(())

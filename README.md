@@ -76,6 +76,8 @@ To regenerate the examples on a fresh checkout, build first, then run:
 
 Files are created exclusively. Choose new filenames for additional runs. `play` streams JSON lines using the original interarrival schedule starting at the first packet. Windows scheduling and stdout backpressure may delay playback. Use `replay` for deterministic calculations independent of wall time and `evaluate` for the server's freshness rules. `compare` returns both full reports and candidate minus baseline differences; use matched board assignments, motion and duration. Board numbers are session-local with `record` and persistent with `serve`.
 
+[Streaming replay](docs/validation.md#streaming-replay) reads completed SVN1 and SVN2 files incrementally. `solve` and `play` validate the whole recording before output. `replay` and `compare` keep intervals for exact percentiles. `bench` still loads the capture into memory.
+
 ## Live recording
 
 For the [two-minute baseline](docs/validation.md#six-board-baseline), follow the timed sequence below: 20 seconds warmup, 20 still, 40 turning, 20 stepping and 20 still in the original pose. `baseline` reads an existing recording locally and prints JSON.

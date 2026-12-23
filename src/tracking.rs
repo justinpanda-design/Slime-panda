@@ -249,32 +249,55 @@ impl Board {
     }
 }
 
-pub fn evaluate(packets: &[Packet]) -> BTreeMap<u16, Stats> {
-    let mut boards = BTreeMap::<u16, Board>::new();
-    let origin = packets.first().map_or(0, |p| p.us);
-    let mut next = origin;
-    for p in packets {
+#[derive(Default)]
+pub struct Evaluation {
+    boards: BTreeMap<u16, Board>,
+    origin: Option<u64>,
+    next: u64,
+}
+impl Evaluation {
+    pub fn push(&mut self, p: &Packet) {
+        if self.origin.is_none() {
+            self.next = p.us;
+        }
+        let origin = *self.origin.get_or_insert(p.us);
+        let next = self.next;
         // As in skeleton replay, ingest all arrivals at a tick before sampling it.
         if p.us > next {
             // No need to iterate ticks in empty stretches of the file.
-            for (&id, b) in &mut boards {
+            for (&id, b) in &mut self.boards {
                 b.snapshot(id, next);
                 if p.us > next.saturating_add(TICK) {
                     b.snapshot(id, next.saturating_add(TICK));
                 }
             }
-            next = origin.saturating_add((p.us - origin).div_ceil(TICK).saturating_mul(TICK));
+            self.next = origin.saturating_add((p.us - origin).div_ceil(TICK).saturating_mul(TICK));
         }
-        boards.entry(p.board).or_default().ingest(p, &p.metadata);
+        self.boards
+            .entry(p.board)
+            .or_default()
+            .ingest(p, &p.metadata);
     }
-    boards
-        .into_iter()
-        .map(|(id, mut b)| {
-            b.snapshot(id, next);
-            b.snapshot(id, next.saturating_add(TICK));
-            (id, b.stats)
-        })
-        .collect()
+    pub fn finish(self) -> BTreeMap<u16, Stats> {
+        let next = self.next;
+        self.boards
+            .into_iter()
+            .map(|(id, mut b)| {
+                b.snapshot(id, next);
+                b.snapshot(id, next.saturating_add(TICK));
+                (id, b.stats)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+pub fn evaluate(packets: &[Packet]) -> BTreeMap<u16, Stats> {
+    let mut evaluation = Evaluation::default();
+    for p in packets {
+        evaluation.push(p);
+    }
+    evaluation.finish()
 }
 
 pub fn wire_bench() -> anyhow::Result<()> {

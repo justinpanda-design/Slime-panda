@@ -206,6 +206,65 @@ fn burst_without_loss() {
 }
 
 #[test]
+fn malformed_tail_rejected_before_output() {
+    let input = file("truncated-tail");
+    let output = file("truncated-output").with_extension("jsonl");
+    let packet =
+        r#"{"us":120000001,"board":1,"seq":1,"kind":17,"rotations":[[0,[0,0,0,1]]],"rssi":null}"#;
+    // Even baseline must validate beyond its 120-second scoring window.
+    fs::write(&input, format!("SVN2 sine\n{packet}\nEND 0\nextra\n")).unwrap();
+    for name in ["play", "solve", "replay", "baseline", "evaluate", "compare"] {
+        let mut command = cli();
+        command.arg(name).arg(&input);
+        if name == "solve" {
+            command.arg(&output);
+        }
+        if name == "compare" {
+            command.arg(&input);
+        }
+        let result = command.output().unwrap();
+        assert!(!result.status.success(), "{name}");
+        assert!(result.stdout.is_empty(), "{name}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("invalid END marker"),
+            "{name}"
+        );
+        assert!(!output.exists());
+    }
+    fs::remove_file(input).unwrap();
+}
+
+#[test]
+fn playback_warns_once_and_retains_equal_timestamp_order() {
+    let input = file("stream-order");
+    let mut text = String::from("SVN2 sine\n");
+    for board in [6, 2, 5, 3, 4, 1] {
+        text.push_str(&format!("{{\"us\":3000,\"board\":{board},\"seq\":1,\"kind\":17,\"rotations\":[[0,[0,0,0,1]]],\"rssi\":null}}\n"));
+    }
+    text.push_str("END 3\n");
+    fs::write(&input, text).unwrap();
+    let out = cli().arg("play").arg(&input).output().unwrap();
+    fs::remove_file(input).unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("dropped 3 packets")
+            .count(),
+        1
+    );
+    let boards: Vec<_> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["board"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(boards, [6, 2, 5, 3, 4, 1]);
+}
+
+#[test]
 fn broken_input_fails() {
     let path = file("broken");
     fs::write(&path, "SVN1 live\n{").unwrap();

@@ -38,6 +38,8 @@ struct Sensor {
     errors: f64,
     #[serde(skip)]
     gaps: Vec<u64>,
+    #[serde(skip)]
+    previous_gap_over_50ms: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -54,22 +56,39 @@ fn angle(a: Quat, b: Quat) -> f64 {
 pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
     let mut r = Report::default();
     for p in packets {
+        r.push(sim, p);
+    }
+    r.finish(sim)
+}
+
+pub fn read(path: &std::path::Path) -> Result<(bool, Report)> {
+    let mut input = crate::recording::open(path)?;
+    let mut report = Report::default();
+    while let Some(packet) = input.next_packet()? {
+        report.push(input.sim, &packet);
+    }
+    Ok((input.sim, report.finish(input.sim)))
+}
+
+impl Report {
+    fn push(&mut self, sim: bool, p: &Packet) {
         if p.kind == 10 {
-            continue;
+            return;
         }
-        let b = r.boards.entry(p.board).or_default();
+        let b = self.boards.entry(p.board).or_default();
         b.packets += 1;
         b.last_rssi_dbm = p.rssi.or(b.last_rssi_dbm);
         if p.kind == 3 {
             b.handshakes += 1;
             b.last = None;
-            for (key, s) in &mut r.sensors {
+            for (key, s) in &mut self.sensors {
                 if key.starts_with(&format!("{}:", p.board)) {
                     s.last = None;
+                    s.previous_gap_over_50ms = false;
                 }
             }
             // Firmware uses an override for discovery; normal numbering starts at zero.
-            continue;
+            return;
         }
         if let Some((seq, us)) = b.last {
             b.max_gap_us = b.max_gap_us.max(p.us - us);
@@ -77,18 +96,18 @@ pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
             b.last = Some((high, p.us));
             if p.seq == seq {
                 b.duplicate_high += 1;
-                continue;
+                return;
             }
             if p.seq < seq {
                 b.late += 1;
-                continue;
+                return;
             }
             b.skipped_seq = b.skipped_seq.saturating_add(p.seq - seq - 1);
         } else {
             b.last = Some((p.seq, p.us));
         }
         for &(id, q) in &p.rotations {
-            let s = r.sensors.entry(format!("{}:{id}", p.board)).or_default();
+            let s = self.sensors.entry(format!("{}:{id}", p.board)).or_default();
             if s.samples == 0 {
                 s.first_us = p.us;
             }
@@ -96,7 +115,7 @@ pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
                 let gap = p.us - s.last_us;
                 if gap < 1000 {
                     s.sub_ms_intervals += 1;
-                    if s.gaps.last().is_some_and(|v| *v > 50_000) {
+                    if s.previous_gap_over_50ms {
                         s.gaps_followed_by_sub_ms += 1;
                     }
                 }
@@ -105,6 +124,7 @@ pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
                 }
                 s.max_gap_us = s.max_gap_us.max(gap);
                 s.gaps_over_50ms += u64::from(gap > 50_000);
+                s.previous_gap_over_50ms = gap > 50_000;
                 s.gaps.push(gap);
                 s.steps += angle(prev, q).powi(2);
             }
@@ -116,21 +136,24 @@ pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
             s.last_us = p.us;
         }
     }
-    for s in r.sensors.values_mut() {
-        let n = s.gaps.len();
-        if n > 0 {
-            s.p95_gap_us = Some(*s.gaps.select_nth_unstable((n * 95).div_ceil(100) - 1).1);
-            s.rms_step_deg = Some((s.steps / n as f64).sqrt());
-            let duration: u64 = s.gaps.iter().sum();
-            if duration > 0 {
-                s.rate_hz = Some(n as f64 * 1e6 / duration as f64);
+    fn finish(mut self, sim: bool) -> Self {
+        for s in self.sensors.values_mut() {
+            let mut gaps = std::mem::take(&mut s.gaps);
+            let n = gaps.len();
+            if n > 0 {
+                s.p95_gap_us = Some(*gaps.select_nth_unstable((n * 95).div_ceil(100) - 1).1);
+                s.rms_step_deg = Some((s.steps / n as f64).sqrt());
+                let duration: u64 = gaps.iter().sum();
+                if duration > 0 {
+                    s.rate_hz = Some(n as f64 * 1e6 / duration as f64);
+                }
+            }
+            if sim {
+                s.reference_rmse_deg = Some((s.errors / s.samples as f64).sqrt());
             }
         }
-        if sim {
-            s.reference_rmse_deg = Some((s.errors / s.samples as f64).sqrt());
-        }
+        self
     }
-    r
 }
 
 pub fn compare(a: Report, b: Report) -> Result<()> {
@@ -164,6 +187,36 @@ pub fn compare(a: Report, b: Report) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_does_not_join_two_unrelated_intervals() {
+        let packets = [
+            (0, 17, 1),
+            (80_000, 17, 2),
+            (90_000, 3, 0),
+            (100_000, 17, 1),
+            (100_100, 17, 2),
+        ]
+        .map(|(us, kind, seq)| Packet {
+            us,
+            board: 1,
+            kind,
+            seq,
+            rssi: None,
+            metadata: Default::default(),
+            rotations: vec![(0, [0., 0., 0., 1.])],
+        });
+        let result = analyze(false, &packets);
+        let sensor = &result.sensors["1:0"];
+        assert_eq!(
+            (
+                sensor.gaps_over_50ms,
+                sensor.sub_ms_intervals,
+                sensor.gaps_followed_by_sub_ms
+            ),
+            (1, 1, 0)
+        );
+        assert_eq!(sensor.p95_gap_us, Some(80_000));
+    }
     #[test]
     fn ordering_and_stalls() {
         let mut input = vec![];

@@ -344,7 +344,8 @@ fn stale_and_reconnect_require_fresh_data() {
     assert!(f.segments.is_empty());
 }
 pub fn replay(args: Solve) -> Result<()> {
-    let (sim, p) = crate::load(&args.input)?;
+    let (mut packets, first, last) = crate::recording::validated(&args.input)?;
+    let sim = packets.sim;
     let roles = if sim {
         synthetic_roles(6)
     } else if args.config.roles.is_some() {
@@ -353,15 +354,27 @@ pub fn replay(args: Solve) -> Result<()> {
         crate::registry::Store::open(args.state)?.1.roles
     };
     let solver = Solver::build(&args.config, &roles, sim)?;
-    export(solver, &p, &args.output, sim)
+    export(
+        solver,
+        || packets.next_packet(),
+        first,
+        last,
+        &args.output,
+        sim,
+    )
 }
 
-fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Result<()> {
+fn export(
+    solver: Solver,
+    read: impl FnMut() -> Result<Option<Packet>>,
+    first: u64,
+    last: u64,
+    path: &Path,
+    synthetic: bool,
+) -> Result<()> {
     let html = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("html"));
-    let first = p[0].us;
-    let last = p.last().unwrap().us;
     ensure!(last - first <= 3_600_000_000, "maximum replay is one hour");
     ensure!(
         !html || last - first <= 180_000_000,
@@ -374,38 +387,23 @@ fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Res
     if html {
         viewer::begin(&mut w, synthetic)?;
     }
-    let mut boards = BTreeMap::<u16, Board>::new();
-    let mut snapshots = Vec::new();
-    let mut cursor = 0;
     let mut written = 0;
     let mut solved = 0;
     let mut next = first;
-    let end = last.saturating_add(TICK * 2);
-    for us in (first..=end).step_by(TICK as usize) {
-        while cursor < p.len() && p[cursor].us <= us {
-            let packet = &p[cursor];
-            boards
-                .entry(packet.board)
-                .or_default()
-                .ingest(packet, &packet.metadata);
-            cursor += 1;
-        }
-        for (index, (&id, b)) in boards.iter_mut().enumerate() {
-            b.snapshot_at(id, us, &mut snapshots, index);
-        }
-        let f = solver.step(us, &snapshots, Anchors::default());
-        if us < next {
-            continue;
+    replay_frames(solver, read, first, last, |f| {
+        if f.us < next {
+            return Ok(());
         }
         if html && written > 0 {
             write!(w, ",")?;
         }
-        serde_json::to_writer(&mut w, &f)?;
+        serde_json::to_writer(&mut w, f)?;
         writeln!(w)?;
         solved += usize::from(!f.joints.is_empty());
         written += 1;
         next = first.saturating_add(written * 1_000_000 / 60);
-    }
+        Ok(())
+    })?;
     if html {
         viewer::end(&mut w)?;
     }
@@ -415,6 +413,35 @@ fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Res
         solved > 0,
         "no calibrated pose; check assignments and hold still for half a second"
     );
+    Ok(())
+}
+
+/// Keep one lookahead packet so simultaneous arrivals always precede the solve.
+pub(crate) fn replay_frames(
+    mut solver: Solver,
+    mut read: impl FnMut() -> Result<Option<Packet>>,
+    first: u64,
+    last: u64,
+    mut emit: impl FnMut(&Frame) -> Result<()>,
+) -> Result<()> {
+    let mut boards = BTreeMap::<u16, Board>::new();
+    let mut snapshots = Vec::new();
+    let mut pending = read()?;
+    let end = last.saturating_add(TICK * 2);
+    for us in (first..=end).step_by(TICK as usize) {
+        while let Some(packet) = pending.as_ref().filter(|p| p.us <= us) {
+            boards
+                .entry(packet.board)
+                .or_default()
+                .ingest(packet, &packet.metadata);
+            pending = read()?;
+        }
+        for (index, (&id, b)) in boards.iter_mut().enumerate() {
+            b.snapshot_at(id, us, &mut snapshots, index);
+        }
+        emit(&solver.step(us, &snapshots, Anchors::default()))?;
+    }
+    ensure!(pending.is_none(), "unconsumed packet beyond replay clock");
     Ok(())
 }
 
@@ -458,5 +485,7 @@ pub fn demo(path: &Path) -> Result<()> {
             });
         }
     }
-    export(solver, &packets, path, true)
+    let last = packets.last().unwrap().us;
+    let mut packets = packets.into_iter();
+    export(solver, || Ok(packets.next()), 0, last, path, true)
 }

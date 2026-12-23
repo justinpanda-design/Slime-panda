@@ -10,13 +10,71 @@ Legacy `.svr` files start with `SVN1 live` or `SVN1 sine` and a newline. Each su
 {"us":10000,"board":1,"seq":2,"kind":17,"rotations":[[0,[0,0,0,1]]],"rssi":null}
 ```
 
-`us` is host receive time in microseconds from start. `rotations` contains sensor ID and unit XYZW in device coordinates. Other frame types may give empty rotations. This format intentionally omits acceleration, calibration, raw bytes, HMD/controller poses and wall-clock time. Replay loads the recording into memory. Keep sessions short for now. A peer changing port gets a new ordinal. Match boards across physical runs manually before comparing.
+`us` is host receive time in microseconds from start. `rotations` contains sensor ID and unit XYZW in device coordinates. Other frame types may give empty rotations. This format intentionally omits acceleration, calibration, raw bytes, HMD/controller poses and wall-clock time. A peer changing port gets a new ordinal. Match boards across physical runs manually before comparing.
 
 ### SVN2 (0.3.5)
 
 New files start with `SVN2 live` or `SVN2 sine`. The same JSON records add `metadata`, for example `{"battery_percent":75.0,"sensors":[[0,2]]}`. Each pair is sensor ID and status (1 means OK). Status changes apply before same-packet rotations in `evaluate` and `solve`. `replay` measures received rotations even when unusable. Ping echoes are excluded from sequence analysis. Neither format includes hardware IDs, anchors, reset events or mounting profiles. Preserve role maps and dimensions separately.
 
-The last line is `END N` followed by a newline. N counts recorder queue drops. Nonzero N causes a warning on stderr; exclude those runs from network-loss comparisons. A missing terminator causes rejection. This detects interrupted writes only; it cannot detect arbitrary edits or upstream loss. Use a timed session to close cleanly. In-memory replay accepts up to 512 MiB, four million packets, lines below 1 MiB, board IDs 1–64 and nondecreasing times. Split longer experiments into separate sessions.
+The last line is `END N` followed by a newline. N counts recorder queue drops. Nonzero N causes a warning on stderr; exclude those runs from network-loss comparisons. A missing terminator causes rejection. This detects interrupted writes only; it cannot detect arbitrary edits or upstream loss. Use a timed session to close cleanly. Replay accepts up to 512 MiB, four million packets, lines below 1 MiB, board IDs 1–64 and nondecreasing times. Split longer experiments into separate sessions.
+
+### Streaming replay
+
+`evaluate` and `baseline` retain board and sensor state while reading one
+packet at a time. Even a short baseline analysis validates the entire file
+before reporting, including the final drop count. `replay` and `compare`
+retain 64-bit sensor intervals for exact nearest-rank p95 gap selection.
+They release those intervals after each report. Memory for these commands
+still grows with interval count. `bench` deliberately loads every packet
+once to isolate repeated in-memory analysis from file I/O.
+
+`play` and `solve` first scan the complete capture, then rewind the same
+file handle. This doubles parsing work but rejects interrupted captures
+before timed output, registry access or export. On Windows, the reader
+allows other readers and denies concurrent write/delete access. A second
+pass I/O failure can still interrupt an export. The solver holds one
+lookahead packet, consumes all arrivals up to each 2 ms tick in file order,
+then advances the solver, including two final drain ticks. The 60 Hz
+export cadence, one-hour solve limit and 180-second HTML limit remain.
+
+Release memory check on Windows x64, using the same synthetic file before
+and after the streaming change:
+
+```powershell
+.\target\release\SlimePanda.exe simulate target/stream-cycle.svr --seconds 600 --drop-every 17 --noise-deg 0.4 --stall-ms 180
+.\target\release\SlimePanda.exe evaluate target/stream-cycle.svr
+.\target\release\SlimePanda.exe replay target/stream-cycle.svr
+.\target\release\SlimePanda.exe baseline target/stream-cycle.svr
+```
+
+| Command | Before (`2f105c9`), MB | Streaming, MB |
+|---|---:|---:|
+| evaluate | 102.80 | 5.62–5.63 |
+| replay | 103.11 | 9.18–9.49 |
+| baseline | 102.87 | 5.66–5.67 |
+
+These are sampled process `PeakWorkingSet64` values in decimal MB, one
+baseline run and three streaming runs per command. All nine output files
+matched their corresponding baseline byte for byte on 338,826 packets.
+On a separate five-second sine capture with a 150 ms stall, `solve`
+matched the previous JSONL file byte for byte (266/300 frames solved).
+The measurements do not establish latency, live memory usage or maximum
+memory on arbitrary inputs.
+
+### Wire through reconstruction
+
+`.\dev.cmd test --release --locked --bin SlimePanda recording::pipeline`
+checks a synthetic six-board turn and unilateral leg lift. The fixture
+decodes 896 bundles per format carrying type-17 rotations, status, RSSI
+and battery updates, writes SVN2 in memory, then reads it through a
+seven-byte buffer. It exercises the same 500 Hz replay loop as `solve`,
+including simultaneous arrivals, rejected duplicate/late status updates,
+a failed shin sensor, a gap on the other shin, expiry and recovery.
+It checks all 753 ticks and compares four poses with independently
+computed coordinates (2 mm tolerance) and knee angles (0.2° tolerance).
+Full type-100 and compact type-101 inputs must produce byte-identical
+serialized frames. This excludes sockets, radio,
+real-time scheduling, external anchors and driver publication.
 
 ### Interpreting reports
 

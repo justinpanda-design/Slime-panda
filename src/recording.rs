@@ -4,9 +4,12 @@ use crate::{Packet, protocol};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, Write},
     path::Path,
 };
+
+#[cfg(test)]
+mod pipeline;
 
 pub fn output(path: &Path, sim: bool) -> Result<BufWriter<File>> {
     if let Some(dir) = path.parent() {
@@ -31,69 +34,129 @@ pub fn finish(mut w: impl Write, dropped: u64) -> Result<()> {
 }
 
 pub fn load(path: &Path) -> Result<(bool, Vec<Packet>)> {
-    let capture = load_capture(path)?;
-    Ok((capture.sim, capture.packets))
+    let mut reader = open(path)?;
+    let mut packets = Vec::new();
+    while let Some(packet) = reader.next_packet()? {
+        packets.push(packet);
+    }
+    Ok((reader.sim, packets))
 }
 
+#[cfg(test)]
 pub struct Capture {
     pub sim: bool,
     pub packets: Vec<Packet>,
     pub recorder_drops: Option<u64>,
 }
 
-pub fn load_capture(path: &Path) -> Result<Capture> {
-    let file = File::open(path)?;
+pub fn open(path: &Path) -> Result<Reader<BufReader<File>>> {
+    let mut options = File::options();
+    options.read(true);
+    // Keep the same immutable handle across preflight and playback on Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let file = options.open(path)?;
     ensure!(
         file.metadata()?.len() <= 512 * 1024 * 1024,
         "capture exceeds 512 MiB replay limit"
     );
-    parse(BufReader::new(file))
+    Reader::new(BufReader::new(file))
 }
 
-fn parse(mut input: impl BufRead) -> Result<Capture> {
-    const LIMIT: u64 = 1024 * 1024;
-    let mut line = String::new();
-    input.by_ref().take(32).read_line(&mut line)?;
-    let (v2, sim) = match line.trim_end() {
-        "SVN1 live" => (false, false),
-        "SVN1 sine" => (false, true),
-        "SVN2 live" => (true, false),
-        "SVN2 sine" => (true, true),
-        _ => anyhow::bail!("unsupported recording"),
-    };
-    let mut packets = Vec::new();
-    let mut recorder_drops = None;
-    let mut last = 0;
-    loop {
-        line.clear();
-        let n = input.by_ref().take(LIMIT).read_line(&mut line)?;
-        if n == 0 {
-            ensure!(!v2, "incomplete SVN2 recording: missing END marker");
-            break;
+/// Commands with visible side effects must reject even a malformed final
+/// record before creating files, opening registry state or emitting packets.
+pub fn validated(path: &Path) -> Result<(Reader<BufReader<File>>, u64, u64)> {
+    let mut reader = open(path)?;
+    let first = reader.next_packet()?.context("no packets")?.us;
+    while reader.next_packet()?.is_some() {}
+    let last = reader.last;
+    let mut input = reader.input;
+    input.rewind()?;
+    let mut reader = Reader::new(input)?;
+    reader.warn = false;
+    Ok((reader, first, last))
+}
+
+pub struct Reader<R> {
+    input: R,
+    line: String,
+    v2: bool,
+    pub sim: bool,
+    pub recorder_drops: Option<u64>,
+    count: usize,
+    last: u64,
+    done: bool,
+    warn: bool,
+}
+
+impl<R: BufRead> Reader<R> {
+    fn new(mut input: R) -> Result<Self> {
+        let mut line = String::new();
+        input.by_ref().take(32).read_line(&mut line)?;
+        ensure!(line.ends_with('\n'), "incomplete recording header");
+        let (v2, sim) = match line.trim_end() {
+            "SVN1 live" => (false, false),
+            "SVN1 sine" => (false, true),
+            "SVN2 live" => (true, false),
+            "SVN2 sine" => (true, true),
+            _ => anyhow::bail!("unsupported recording"),
+        };
+        Ok(Self {
+            input,
+            line,
+            v2,
+            sim,
+            recorder_drops: None,
+            count: 0,
+            last: 0,
+            done: false,
+            warn: true,
+        })
+    }
+
+    pub fn next_packet(&mut self) -> Result<Option<Packet>> {
+        if self.done {
+            return Ok(None);
         }
-        let number = packets.len() + 2;
+        const LIMIT: u64 = 1024 * 1024;
+        let line = &mut self.line;
+        line.clear();
+        let n = self.input.by_ref().take(LIMIT).read_line(line)?;
+        if n == 0 {
+            ensure!(!self.v2, "incomplete SVN2 recording: missing END marker");
+            ensure!(self.count > 0, "no packets");
+            self.done = true;
+            return Ok(None);
+        }
+        let number = self.count + 2;
         ensure!((n as u64) < LIMIT, "oversized line {number}");
-        if v2 && let Some(value) = line.strip_prefix("END ") {
+        if self.v2
+            && let Some(value) = line.strip_prefix("END ")
+        {
             ensure!(
-                line.ends_with('\n') && input.fill_buf()?.is_empty(),
+                line.ends_with('\n') && self.input.fill_buf()?.is_empty(),
                 "invalid END marker"
             );
             let dropped = value.trim_end().parse::<u64>().context("bad drop count")?;
-            recorder_drops = Some(dropped);
-            if dropped > 0 {
+            ensure!(self.count > 0, "no packets");
+            self.recorder_drops = Some(dropped);
+            if self.warn && dropped > 0 {
                 eprintln!(
                     "Warning: recording queue dropped {dropped} packets; sequence holes may be local."
                 );
             }
-            break;
+            self.done = true;
+            return Ok(None);
         }
         ensure!(
-            packets.len() < 4_000_000,
+            self.count < 4_000_000,
             "replay limited to four million packets"
         );
-        let mut p: Packet =
-            serde_json::from_str(&line).with_context(|| format!("line {number}"))?;
-        ensure!(p.us >= last, "time reversed at line {number}");
+        let mut p: Packet = serde_json::from_str(line).with_context(|| format!("line {number}"))?;
+        ensure!(p.us >= self.last, "time reversed at line {number}");
         ensure!(
             (1..=64).contains(&p.board),
             "invalid board at line {number}"
@@ -104,23 +167,32 @@ fn parse(mut input: impl BufRead) -> Result<Capture> {
                 .is_none_or(|v| (0.0..=100.).contains(&v)),
             "invalid battery at line {number}"
         );
-        if !v2 {
+        if !self.v2 {
             ensure!(
                 p.metadata == protocol::Metadata::default(),
                 "unexpected metadata in SVN1"
             );
         }
-        last = p.us;
+        self.last = p.us;
         for (_, q) in &mut p.rotations {
             *q = protocol::unit(*q)?;
         }
+        self.count += 1;
+        Ok(Some(p))
+    }
+}
+
+#[cfg(test)]
+fn parse(input: impl BufRead) -> Result<Capture> {
+    let mut reader = Reader::new(input)?;
+    let mut packets = Vec::new();
+    while let Some(p) = reader.next_packet()? {
         packets.push(p);
     }
-    ensure!(!packets.is_empty(), "no packets");
     Ok(Capture {
-        sim,
+        sim: reader.sim,
         packets,
-        recorder_drops,
+        recorder_drops: reader.recorder_drops,
     })
 }
 
@@ -129,6 +201,35 @@ mod tests {
     use super::*;
     const LEGACY: &str = "SVN1 live\n{\"us\":10000,\"board\":1,\"seq\":2,\"kind\":17,\"rotations\":[[0,[0,0,0,1]]],\"rssi\":null}\n";
 
+    #[test]
+    fn fragmented_stream_checks_the_tail_and_limits() {
+        let data = LEGACY.replace("SVN1", "SVN2");
+        for capacity in [1, 2, 7, 32, 4096] {
+            let valid = format!("{data}END 4\n").replace('\n', "\r\n");
+            let mut input =
+                Reader::new(BufReader::with_capacity(capacity, valid.as_bytes())).unwrap();
+            assert_eq!(input.next_packet().unwrap().unwrap().us, 10000);
+            assert_eq!(input.recorder_drops, None);
+            assert!(input.next_packet().unwrap().is_none());
+            assert!(input.next_packet().unwrap().is_none());
+            assert_eq!(input.recorder_drops, Some(4));
+        }
+        let (_, p) = LEGACY.split_once('\n').unwrap();
+        for bad in [
+            p.replace("10000", "9999"),
+            p.replace("\"board\":1", "\"board\":65"),
+            " ".repeat(1024 * 1024),
+        ] {
+            let text = format!("{data}{bad}END 0\n");
+            let mut input = Reader::new(text.as_bytes()).unwrap();
+            assert!(input.next_packet().unwrap().is_some());
+            assert!(input.next_packet().is_err());
+        }
+        let mut input = Reader::new(LEGACY.as_bytes()).unwrap();
+        input.count = 4_000_000;
+        assert!(input.next_packet().is_err());
+        assert!(parse(&b"SVN2 sine\nEND 0\n"[..]).is_err());
+    }
     #[test]
     fn legacy_and_interrupted_captures() {
         let Capture {

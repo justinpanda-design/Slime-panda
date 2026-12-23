@@ -219,3 +219,41 @@ one protocol test in both profiles, plus ten debug CLI tests. Windows
 Application Control (4551) blocked the bridge library, wire and server
 test executables in both profiles and the release CLI harness. Formatting,
 strict release Clippy and staged whitespace checks passed.
+
+## Incremental replay and validation priorities
+
+Starting at `2f105c9`, the recording loader collected every packet before
+the first analysis step. The [streaming reader](validation.md#streaming-replay)
+preserves file validation and replaces that storage in six commands.
+Only the explicit in-memory benchmark still needs the complete packet list.
+The [wire fixture](validation.md#wire-through-reconstruction) now checks
+the production replay clock using both bundle formats. A separate regression
+prevents the last pre-handshake gap from triggering a false backlog report
+on a new connection.
+
+Debug and release workspace runs with `--include-ignored` each passed
+117 application tests, 12 CLI tests and one protocol test. After extending
+the compact fixture to compare both bundle formats, the two pipeline tests
+passed again in debug and the release workspace repeated the same counts.
+Application Control (4551) blocked the bridge library, wire and server
+targets in both profiles. Strict release Clippy and formatting passed.
+
+Remaining work, in order of dependency:
+
+1. **Replay completeness.** SVN2 omits anchor observations, reset events,
+   roles, dimensions and algorithm configuration. Define a versioned,
+   privacy-preserving event order and test equivalent output with a mock
+   bridge before using captures to compare head-anchored tracking. Keep
+   old formats readable. Exact percentiles still use per-interval storage.
+2. **Pipeline coverage.** Extend the wire fixture to staggered sampling,
+   suppressed stationary updates and mock driver publication. Compare
+   against separate arrival and sample clocks. Keep storm recovery and
+   sharp reversals as promotion gates for prediction changes.
+3. **Runtime isolation.** Profile the publisher with synthetic recording,
+   viewer and slow-consumer workloads before moving serialization or
+   changing threading. Test graceful interruption, disk failures and
+   bounded shutdown independently of sensor accuracy.
+4. **Operator feedback.** Surface evidence of missing input, stale anchors,
+   low prediction confidence and recorder drops separately in Motion Lab.
+   Keep inferred feet, unresolved heading and mount ambiguity visible.
+   Driver activation and crash invalidation remain live integration blockers.

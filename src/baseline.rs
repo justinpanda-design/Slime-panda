@@ -1,5 +1,7 @@
 //! Offline six-board protocol. All boundaries use time since capture start.
-use crate::{recording::Capture, tracking::Board};
+#[cfg(test)]
+use crate::recording::Capture;
+use crate::{Packet, tracking::Board};
 use glam::DQuat as Q;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,18 +112,16 @@ pub(crate) struct Baseline {
     sensors: BTreeMap<String, Sensor>,
 }
 
-pub(crate) fn analyze(capture: &Capture) -> Baseline {
-    let mut streams = BTreeMap::<u16, Stream>::new();
-    for p in &capture.packets {
-        if p.us >= EDGES[5] {
-            break;
+#[derive(Default)]
+pub(crate) struct Analysis(BTreeMap<u16, Stream>);
+impl Analysis {
+    pub fn push(&mut self, p: &Packet) {
+        if p.us >= EDGES[5] || p.kind == 10 {
+            return;
         }
-        if p.kind == 10 {
-            continue;
-        }
-        let stream = streams.entry(p.board).or_default();
+        let stream = self.0.entry(p.board).or_default();
         if !stream.board.ingest(p, &p.metadata) {
-            continue;
+            return;
         }
         if p.kind == 3 && stream.seen {
             stream.interrupted = true;
@@ -143,59 +143,71 @@ pub(crate) fn analyze(capture: &Capture) -> Baseline {
             }
         }
     }
-    let mut sensors = BTreeMap::new();
-    let mut interrupted_boards = Vec::new();
-    let mut boards_covered = 0;
-    let boards_seen = streams.len();
-    for (board, stream) in streams {
-        if stream.interrupted {
-            interrupted_boards.push(board);
+    pub fn finish(self, synthetic: bool, recorder_drops: Option<u64>) -> Baseline {
+        let streams = self.0;
+        let mut sensors = BTreeMap::new();
+        let mut interrupted_boards = Vec::new();
+        let mut boards_covered = 0;
+        let boards_seen = streams.len();
+        for (board, stream) in streams {
+            if stream.interrupted {
+                interrupted_boards.push(board);
+            }
+            let mut covered = false;
+            for (id, windows) in stream.sensors {
+                let phases: BTreeMap<_, _> = NAMES
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| (name, windows[i].report(EDGES[i + 1] - EDGES[i])))
+                    .collect();
+                // Discovery can take part of warmup. Require the same sensor
+                // throughout every scored interval, including both still holds.
+                let max_scored_silence_us = scored_silence(&windows);
+                let sensor_fault = stream.faults.contains(&id);
+                let continuous =
+                    !stream.interrupted && !sensor_fault && max_scored_silence_us < 100_000;
+                covered |= continuous;
+                let still = [1, 4]
+                    .into_iter()
+                    .all(|i| windows[i].samples >= 2 && windows[i].excursion <= 5.);
+                let return_angle_deg =
+                    (continuous && still && recorder_drops == Some(0)).then(|| {
+                        let mean = |i: usize| Q::from_array(windows[i].sum).normalize();
+                        mean(1).angle_between(mean(4)).to_degrees()
+                    });
+                sensors.insert(
+                    format!("{board}:{id}"),
+                    Sensor {
+                        phases,
+                        max_scored_silence_us,
+                        continuous,
+                        sensor_fault,
+                        still_holds: still,
+                        return_angle_deg,
+                    },
+                );
+            }
+            boards_covered += usize::from(covered);
         }
-        let mut covered = false;
-        for (id, windows) in stream.sensors {
-            let phases: BTreeMap<_, _> = NAMES
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| (name, windows[i].report(EDGES[i + 1] - EDGES[i])))
-                .collect();
-            // Discovery can take part of warmup. Require the same sensor
-            // throughout every scored interval, including both still holds.
-            let max_scored_silence_us = scored_silence(&windows);
-            let sensor_fault = stream.faults.contains(&id);
-            let continuous =
-                !stream.interrupted && !sensor_fault && max_scored_silence_us < 100_000;
-            covered |= continuous;
-            let still = [1, 4]
-                .into_iter()
-                .all(|i| windows[i].samples >= 2 && windows[i].excursion <= 5.);
-            let return_angle_deg =
-                (continuous && still && capture.recorder_drops == Some(0)).then(|| {
-                    let mean = |i: usize| Q::from_array(windows[i].sum).normalize();
-                    mean(1).angle_between(mean(4)).to_degrees()
-                });
-            sensors.insert(
-                format!("{board}:{id}"),
-                Sensor {
-                    phases,
-                    max_scored_silence_us,
-                    continuous,
-                    sensor_fault,
-                    still_holds: still,
-                    return_angle_deg,
-                },
-            );
+        Baseline {
+            synthetic,
+            recorder_drops,
+            boards_seen,
+            boards_covered,
+            six_board_coverage: boards_covered >= 6,
+            sensors,
+            interrupted_boards,
         }
-        boards_covered += usize::from(covered);
     }
-    Baseline {
-        synthetic: capture.sim,
-        recorder_drops: capture.recorder_drops,
-        boards_seen,
-        boards_covered,
-        six_board_coverage: boards_covered >= 6,
-        sensors,
-        interrupted_boards,
+}
+
+#[cfg(test)]
+fn analyze(capture: &Capture) -> Baseline {
+    let mut a = Analysis::default();
+    for p in &capture.packets {
+        a.push(p);
     }
+    a.finish(capture.sim, capture.recorder_drops)
 }
 
 #[cfg(test)]

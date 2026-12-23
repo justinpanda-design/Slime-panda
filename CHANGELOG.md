@@ -2,6 +2,8 @@
 
 ## 0.3.5 — local development
 
+- Stream completed SVN1/SVN2 captures through analysis, playback and solving. Validate the recording before playback or export. Keep backlog diagnostics within a single connection and exercise the production replay loop from synthetic wire packets through joint reconstruction.
+
 - Extended offline replay to 49 motion clips, compared linear and adaptive prediction under noise and five packet-gap timings, and tested confidence during outages and peer comparisons across 2,160 neutral returns.
 
 - Added six-board replay across 27 motion clips, combined sensor and packet faults, and offline comparisons for knee extension, repeated neutral holds and prediction damping.
