@@ -138,6 +138,9 @@ impl Motion {
 }
 
 #[cfg(test)]
+mod broad;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
