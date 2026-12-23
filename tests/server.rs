@@ -136,7 +136,12 @@ fn live_solver_and_replay() {
         let f: Value = serde_json::from_slice(&buf[..n]).unwrap();
         if f["status"] == "tracking" {
             assert_eq!(f["joints"].as_object().unwrap().len(), 18);
+            assert_eq!(f["segments"].as_object().unwrap().len(), 13);
+            assert_eq!(f["segments"]["hip"]["source"], "sensor");
+            assert!(f["input_age_us"]["hip"].as_u64().unwrap() < 100_000);
+            assert_eq!(f["segments"]["left_foot"]["source"], "inferred");
             if f["anchored"] == true {
+                assert_eq!(f["segments"]["left_forearm"]["source"], "ik");
                 tracked = true;
                 assert_eq!(f["hand_ik"][0], true);
                 assert!((f["joints"]["head"][1].as_f64().unwrap() - 1.7).abs() < 1e-9);

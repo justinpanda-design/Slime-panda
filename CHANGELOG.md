@@ -5,6 +5,7 @@
 - Slime Panda executable, workspace protocol library and themed Motion Lab with keyboard replay.
 - Version 1 device registry with automatic legacy backup. SVN2 capture includes sensor state, battery and an end marker with recording drops. SVN1 remains readable.
 - Suppress prediction on backlog, handle ping echoes and align replay tick boundaries. Add p99 and worst report timings and 32-board loopback coverage.
+- Solved JSON frames include segment orientations, their sources and input ages. Increase receive buffers for the larger frames.
 
 ## Earlier prototype
 

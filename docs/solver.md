@@ -48,6 +48,12 @@ The replay solver samples the Phase 2 state at virtual 500 Hz and exports at app
 
 Send `{"reset":true}` once while standing neutral to re-zero. No headset or controller driver is connected automatically. The receiver is local and unauthenticated. Stop the server when finished.
 
+## Segment API (Phase 4 offline work)
+
+JSON frames also carry `input_age_us` by fresh sensor role and `segments` by the 13 supported roles. Age is elapsed host time since packet receipt. `segments` is empty while calibrating or lost. Each solved entry has `parent` (null for hip), `world_xyzw` in the calibrated solver frame, `local_xyzw` relative to the parent, and `source`. These are active rotations: `world = parent_world × local`. The root uses identity for its parent. Quaternion signs are equivalent. Parent chains: hip → chest → head; hip → thigh → shin → foot; chest → upper arm → forearm.
+
+`sensor` indicates that the corresponding input contributed to the constrained solution. A shin uses the solved hinge, so its twist is discarded. `inferred` indicates missing direct input, including a foot following the pelvis. `ik` indicates a hand position target; the solver swings the prior orientation onto the solved arm direction. Axial twist remains ambiguous, especially near opposite directions. No standalone hand or toe orientation is measured. Use freshness and all contributing roles when deciding validity. Neither the `source` label nor a solved pose alone authorizes VR output.
+
 ## Verification
 
 The release tests cover quaternion sign equivalence, nontrivial mounting, calibration with alternating ±2° readings, turn rejection, bounded prediction, stale data and reconnect, squat geometry, unreachable IK targets, UDP target expiry, the HTTP frame response and recording replay.

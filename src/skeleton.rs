@@ -146,6 +146,7 @@ impl Solver {
                     p.confidence,
                 ));
                 frame.inputs.insert(ROLES[c.index], p.confidence);
+                frame.input_age_us.insert(ROLES[c.index], age);
             }
         }
         if changed {
@@ -231,6 +232,7 @@ fn stale_and_reconnect_require_fresh_data() {
         if i == 65 {
             assert_eq!(f.status, "partial");
             assert!(!f.inputs.contains_key("chest"));
+            assert!(!f.input_age_us.contains_key("chest"));
         }
     }
     packet.kind = 3;
@@ -241,6 +243,7 @@ fn stale_and_reconnect_require_fresh_data() {
     let f = solver.step(packet.us, &snapshots, Anchors::default());
     assert_eq!(f.status, "waiting");
     assert!(f.joints.is_empty());
+    assert!(f.segments.is_empty());
 }
 pub fn replay(args: Solve) -> Result<()> {
     let (sim, p) = crate::load(&args.input)?;

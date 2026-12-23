@@ -90,6 +90,31 @@ impl Anchors {
             .all(|v| v.abs() <= 100.)
     }
 }
+// Parent indices in ROLES order. The hip is relative to the solver world.
+const PARENTS: [Option<usize>; 13] = [
+    None,
+    Some(0),
+    Some(0),
+    Some(0),
+    Some(2),
+    Some(3),
+    Some(4),
+    Some(5),
+    Some(1),
+    Some(1),
+    Some(8),
+    Some(9),
+    Some(1),
+];
+
+#[derive(Serialize)]
+pub struct Segment {
+    parent: Option<&'static str>,
+    world_xyzw: [f64; 4],
+    local_xyzw: [f64; 4],
+    source: &'static str,
+}
+
 #[derive(Serialize)]
 pub struct Frame {
     pub us: u64,
@@ -97,6 +122,8 @@ pub struct Frame {
     pub progress: f64,
     pub inputs: BTreeMap<&'static str, f64>,
     pub joints: BTreeMap<&'static str, [f64; 3]>,
+    pub segments: BTreeMap<&'static str, Segment>,
+    pub input_age_us: BTreeMap<&'static str, u64>,
     pub knee_deg: [f64; 2],
     pub anchored: bool,
     pub hand_ik: [bool; 2],
@@ -109,11 +136,29 @@ impl Frame {
             progress: 0.,
             inputs: BTreeMap::new(),
             joints: BTreeMap::new(),
+            segments: BTreeMap::new(),
+            input_age_us: BTreeMap::new(),
             knee_deg: [0.; 2],
             anchored: false,
             hand_ik: [false; 2],
         }
     }
+}
+
+// A point target cannot determine twist. Retain the prior twist and swing
+// the segment's down axis onto the solved limb, including opposite directions.
+fn aim(prior: Q, limb: V) -> Q {
+    let from = prior * V::NEG_Y;
+    let to = limb.normalize();
+    let axis = from.cross(to);
+    let swing = if axis.length_squared() > 1e-24 {
+        Q::from_axis_angle(axis.normalize(), axis.length().atan2(from.dot(to)))
+    } else if from.dot(to) < 0. {
+        Q::from_axis_angle(prior * V::X, std::f64::consts::PI)
+    } else {
+        Q::IDENTITY
+    };
+    (swing * prior).normalize()
 }
 
 fn limit(base: Q, q: Q, max: f64) -> Q {
@@ -143,6 +188,10 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
     let hip = rot[0].or(rot[1]).unwrap_or(Q::IDENTITY);
     let chest = limit(hip, rot[1].unwrap_or(hip), 85_f64.to_radians());
     let head = limit(chest, rot[12].unwrap_or(chest), 90_f64.to_radians());
+    let mut world = [Q::IDENTITY; 13];
+    world[0] = hip;
+    world[1] = chest;
+    world[12] = head;
     let spine = hip.slerp(chest, 0.5).normalize() * V::Y * (d.spine * 0.5);
     let collar = spine + chest * V::Y * (d.spine * 0.5);
     let skull = collar + head * V::Y * d.neck;
@@ -163,8 +212,12 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
         frame.knee_deg[side] = bend.to_degrees();
         let joint = hip * V::X * (sign * d.hips / 2.);
         let knee = joint + thigh * V::NEG_Y * d.thigh;
-        let ankle = knee + (thigh * Q::from_rotation_x(-bend)) * V::NEG_Y * d.shin;
+        let constrained = (thigh * Q::from_rotation_x(-bend)).normalize();
+        let ankle = knee + constrained * V::NEG_Y * d.shin;
         let foot = rot[6 + side].unwrap_or(hip);
+        world[2 + side] = thigh;
+        world[4 + side] = constrained;
+        world[6 + side] = foot;
         let toe = ankle + foot * V::new(0., -d.ankle, -d.foot);
         floor = floor.min(ankle.y - d.ankle).min(toe.y);
         for (names, p) in [
@@ -204,6 +257,36 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
         points.insert(["left_shoulder", "right_shoulder"][side], shoulder);
         points.insert(["left_elbow", "right_elbow"][side], elbow);
         points.insert(["left_hand", "right_hand"][side], hand);
+        world[8 + side] = if target.is_some() {
+            aim(upper, elbow - shoulder)
+        } else {
+            upper
+        };
+        world[10 + side] = if target.is_some() {
+            aim(lower, hand - elbow)
+        } else {
+            lower
+        };
+    }
+    for (i, &name) in ROLES.iter().enumerate() {
+        let parent = PARENTS[i];
+        let local = parent.map_or(world[i], |p| world[p].conjugate() * world[i]);
+        let source = if (8..12).contains(&i) && frame.hand_ik[i % 2] {
+            "ik"
+        } else if rot[i].is_some() {
+            "sensor"
+        } else {
+            "inferred"
+        };
+        frame.segments.insert(
+            name,
+            Segment {
+                parent: parent.map(|p| ROLES[p]),
+                world_xyzw: world[i].to_array(),
+                local_xyzw: local.normalize().to_array(),
+                source,
+            },
+        );
     }
     frame.joints = points
         .into_iter()
@@ -214,6 +297,47 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn segment_rotations_reconstruct_constrained_pose() {
+        let d = Dimensions::default();
+        use std::f64::consts::{FRAC_PI_2, PI};
+        for yaw in [0., FRAC_PI_2, -FRAC_PI_2, PI] {
+            let mut frame = Frame::new(0);
+            let mut q = [None; 13];
+            let hip = Q::from_rotation_y(yaw);
+            q[0] = Some(-hip);
+            q[1] = Some(hip * Q::from_rotation_z(0.3));
+            q[2] = Some(hip * Q::from_rotation_x(0.8));
+            q[4] = Some(hip * Q::from_rotation_x(-0.7) * Q::from_rotation_z(0.2));
+            let targets = Anchors {
+                left_hand: Some([-0.2, 1.35, -0.3]),
+                right_hand: Some([0., 3., 0.]),
+                ..Default::default()
+            };
+            solve(&mut frame, &q, d, targets);
+            assert_eq!(frame.segments.len(), 13);
+            let world = |role: &str| Q::from_array(frame.segments[role].world_xyzw);
+            for (role, s) in &frame.segments {
+                let parent = s.parent.map_or(Q::IDENTITY, world);
+                assert!(world(role).is_normalized());
+                assert!((parent * Q::from_array(s.local_xyzw)).angle_between(world(role)) < 1e-6);
+            }
+            assert_eq!(frame.segments["left_foot"].source, "inferred");
+            assert_eq!(frame.segments["left_shin"].source, "sensor");
+            assert_eq!(frame.segments["right_forearm"].source, "ik");
+            let point = |name: &str| V::from_array(frame.joints[name]);
+            for (role, a, b, length) in [
+                ("left_shin", "left_knee", "left_ankle", d.shin),
+                ("left_upper_arm", "left_shoulder", "left_elbow", d.upper_arm),
+                ("left_forearm", "left_elbow", "left_hand", d.forearm),
+                ("right_forearm", "right_elbow", "right_hand", d.forearm),
+            ] {
+                let predicted = point(a) + world(role) * V::NEG_Y * length;
+                assert!(predicted.distance(point(b)) < 1e-8);
+            }
+        }
+        assert!((aim(Q::IDENTITY, V::Y) * V::NEG_Y).distance(V::Y) < 1e-9);
+    }
     #[test]
     fn reachable_and_unreachable_targets() {
         for goal in [V::ZERO, V::Y * 0.4, V::new(0.25, 0.1, -0.2), V::X * 10.] {
