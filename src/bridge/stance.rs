@@ -1,5 +1,7 @@
 //! Six synthetic IMUs and a headset during a squat or alternating leg lifts.
 use super::*;
+mod contact;
+use contact::Contact;
 
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub(crate) struct Stance {
@@ -55,6 +57,7 @@ pub(crate) fn check() -> Result<Stance> {
     let mut boards: [Board; 6] = std::array::from_fn(|_| Board::default());
     let mut snapshots = Vec::with_capacity(6);
     let mut report = Stance::default();
+    let mut contacts = [Contact::default(); 2];
     let mut bytes = Vec::with_capacity(128);
     for us in (0..3_200_000u64).step_by(TICK as usize) {
         let ms = us / 1000;
@@ -81,6 +84,16 @@ pub(crate) fn check() -> Result<Stance> {
                 "inferred foot eligible for publication"
             );
             let ankle = session.joint(us, &solved, index);
+            let planted = contacts[side].update(us, ankle, 0.08);
+            if side == 0 && (2890..3090).contains(&ms) {
+                ensure!(
+                    !planted,
+                    "contact survived a stale shin or resumed prematurely"
+                );
+            }
+            if ms >= 3100 {
+                ensure!(planted, "failed to reacquire stationary ankle");
+            }
             // Last left shin at 2790 ms expires at 2890. The first packet
             // after a gap has zero confidence until the next timed sample.
             let missing = side == 0 && (2890..3010).contains(&ms);
@@ -124,6 +137,12 @@ const YAW_DEG: [f64; 6] = [2., -1., 5., -5., -3., 3.];
 #[derive(Debug, Default, Serialize, PartialEq)]
 struct Lift {
     ticks: u32,
+    support_contact_ticks: u32,
+    raised_ticks: u32,
+    raised_contact_ticks: u32,
+    max_lift_while_contact_mm: f64,
+    preview_planted_horizontal_rms_mm: f64,
+    preview_lifted_ankle_3d_rms_mm: f64,
     planted_horizontal_rms_mm: f64,
     planted_horizontal_peak_mm: f64,
     lifted_ankle_3d_rms_mm: f64,
@@ -163,6 +182,7 @@ fn lifts(noise_offset: Option<u64>, drifting: bool) -> Result<Lift> {
     let mut snapshots = Vec::with_capacity(6);
     let mut bytes = Vec::with_capacity(128);
     let mut report = Lift::default();
+    let mut contacts = [Contact::default(); 2];
     for us in (0..START + DURATION).step_by(TICK as usize) {
         let elapsed = us.saturating_sub(START);
         let moving = ((elapsed / 2_000_000) % 2) as usize;
@@ -218,7 +238,25 @@ fn lifts(noise_offset: Option<u64>, drifting: bool) -> Result<Lift> {
             pelvis - 0.44 * (thigh.cos() + shin.cos()),
             -0.44 * (thigh.sin() + shin.sin()),
         );
-        let distance = ankle(moving)?.distance(expected) * 1000.;
+        let swing = ankle(moving)?;
+        if contacts[1 - moving].update(us, Some(support), 0.08) {
+            report.support_contact_ticks += 1;
+        }
+        let contact = contacts[moving].update(us, Some(swing), 0.08);
+        let preview = contacts[1 - moving].preview(support, 0.08);
+        let preview_error = (preview.x - x[1 - moving]).hypot(preview.z) * 1000.;
+        report.preview_planted_horizontal_rms_mm += preview_error.powi(2);
+        let preview = contacts[moving].preview(swing, 0.08);
+        report.preview_lifted_ankle_3d_rms_mm += (preview.distance(expected) * 1000.).powi(2);
+        let height = (expected.y - 0.08) * 1000.;
+        if contact {
+            report.max_lift_while_contact_mm = report.max_lift_while_contact_mm.max(height);
+        }
+        if height >= 20. {
+            report.raised_ticks += 1;
+            report.raised_contact_ticks += u32::from(contact);
+        }
+        let distance = swing.distance(expected) * 1000.;
         let knee = (solved.frame.knee_deg[moving] - (thigh - shin).to_degrees()).abs();
         ensure!(knee.is_finite(), "non-finite knee angle");
         report.planted_horizontal_rms_mm += horizontal * horizontal;
@@ -229,6 +267,9 @@ fn lifts(noise_offset: Option<u64>, drifting: bool) -> Result<Lift> {
         report.ticks += 1;
     }
     let n = f64::from(report.ticks);
+    report.preview_planted_horizontal_rms_mm =
+        (report.preview_planted_horizontal_rms_mm / n).sqrt();
+    report.preview_lifted_ankle_3d_rms_mm = (report.preview_lifted_ankle_3d_rms_mm / n).sqrt();
     report.planted_horizontal_rms_mm = (report.planted_horizontal_rms_mm / n).sqrt();
     report.lifted_ankle_3d_rms_mm = (report.lifted_ankle_3d_rms_mm / n).sqrt();
     Ok(report)
@@ -253,6 +294,8 @@ fn independent_noise_sequences() -> Result<()> {
         println!("noise offset {offset}: {r:?}");
         assert!(r.planted_horizontal_rms_mm < 2.5);
         assert!(r.lifted_ankle_3d_rms_mm < 5.5);
+        assert!(r.preview_planted_horizontal_rms_mm < r.planted_horizontal_rms_mm);
+        assert!(r.preview_lifted_ankle_3d_rms_mm < r.lifted_ankle_3d_rms_mm + 0.1);
     }
     Ok(())
 }
@@ -269,6 +312,11 @@ fn alternating_lifts_are_repeatable() -> Result<()> {
         (&r.combined, 3.6, 10., 8., 21., 2.5),
     ] {
         assert_eq!(case.ticks, 10_000);
+        assert!(case.support_contact_ticks >= 9000);
+        assert!(case.raised_ticks > 5000);
+        assert_eq!(case.raised_contact_ticks, 0);
+        assert!(case.max_lift_while_contact_mm < 15.);
+        assert!(case.preview_lifted_ankle_3d_rms_mm < case.lifted_ankle_3d_rms_mm + 0.1);
         assert!(case.planted_horizontal_rms_mm < planted_rms);
         assert!(case.planted_horizontal_peak_mm < planted_peak);
         assert!(case.lifted_ankle_3d_rms_mm < lifted_rms);

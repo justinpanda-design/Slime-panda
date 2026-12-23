@@ -48,6 +48,14 @@ The noise runs use matching deterministic rotation vectors with each local compo
 
 Each run scores 10,000 ticks against the clean reference. Planted ankle error measures horizontal displacement from its fixed point. Lifted ankle error measures 3D distance from the moving reference, including height. Both report RMS and peak in millimetres. Knee error is the largest absolute flexion error in degrees on the moving side. The reference advances at 500 Hz even between sensor updates, so filtering and prediction affect the clean score too.
 
+### Contact estimate and stabilization preview
+
+`stance-check --stress` also estimates stationary contact independently per ankle. It uses the estimated joint and the fixture's known 80 mm ankle height. It has no access to the reference motion or the identity of the supporting leg. Entry requires 80 ms within 6 mm vertically and 6 mm horizontally of a fixed starting point. Contact ends beyond 12 mm vertically or 10 mm horizontally, on missing or invalid input, or if time goes backward, repeats or jumps over 20 ms. A slow floor-level slide can still resemble a planted foot.
+
+`support_contact_ticks` counts detections on the designated supporting side. `raised_contact_ticks` counts detections on the moving side when the reference lift is at least 20 mm (`raised_ticks`). `max_lift_while_contact_mm` includes the ambiguous interval near the floor. These are simulated labels; actual pressure, toe pivots and floor height are unknown on hardware.
+
+The two `preview_` RMS values score a possible correction over the same ticks as their uncorrected counterparts. During estimated contact the preview moves the ankle horizontally toward a 40 ms exponential average, capped at 2 mm. The weight fades linearly to zero at 6 mm of vertical discrepancy. The preview never feeds back into detection or changes solved joints, exported poses or driver messages.
+
 ## Optional loopback data channels
 
 ```powershell

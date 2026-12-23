@@ -111,3 +111,16 @@ Noise-only planted RMS fell 22% and peak fell 40%. Four additional disjoint synt
 The stationary alternating ±0.01 rad test improved from 0.001289 to 0.000786 rad RMS. For a 90°/s yaw start, reversal and stop sampled by the solver at 500 Hz, angular RMS in degrees fell from 0.4054 to 0.3800 (50 Hz inputs), 0.2069 to 0.1889 (100 Hz), and 0.1534 to 0.1486 (200 Hz). Peak errors were 3.3386°, 1.5636° and 1.0995° respectively. These are deterministic synthetic errors. The tests do not establish headset latency or physical accuracy.
 
 Formatting and strict release Clippy passed. Debug ran 50 passing tests; seven CLI tests failed launching the application under Windows Application Control (4551). Release ran eight passing tests including all CLI checks. The release application unit harness and both profiles' bridge library, wire and server harnesses were blocked.
+
+## Contact estimate and stabilization preview
+
+December 23, 2026. [Offline method](solver.md#contact-estimate-and-stabilization-preview). Each scenario has 10,000 scored support ticks and 7,410 ticks with the moving ankle raised at least 20 mm. No contact was detected on that moving ankle during those 7,410 ticks in any scenario.
+
+| Inputs | Support detections | Highest lift with contact (mm) | Planted RMS before → preview (mm) | Lifted RMS before → preview (mm) |
+|---|---:|---:|---:|---:|
+| Clean | 9,888 | 7.79 | 0.045 → 0.090 | 1.517 → 1.550 |
+| Noise | 9,914 | 11.27 | 1.532 → 1.240 | 4.272 → 4.284 |
+| Drift | 9,892 | 7.98 | 2.561 → 2.556 | 5.599 → 5.603 |
+| Both | 9,918 | 11.27 | 2.714 → 2.564 | 6.752 → 6.758 |
+
+Keep corrections diagnostic-only: clean support and all lifted RMS scores worsened, and the four extra noise sequences included contact at up to 12.51 mm of lift. Tests also cover stale shin recovery, a 0.2 m/s slide, invalid points, time discontinuities and the correction bound. Both profiles ran 60 passing tests each, including all application and CLI tests. Windows Application Control (4551) blocked the bridge library, wire and server test executables in each profile. Formatting and strict release Clippy passed.
