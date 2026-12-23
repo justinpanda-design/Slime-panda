@@ -1,6 +1,6 @@
 use crate::{
     body::{self, Anchors, Dimensions, Frame, ROLES},
-    motion::Motion,
+    motion::{Motion, NEUTRAL_US},
     protocol::Packet,
     tracking::{Board, Snapshot, TICK},
     viewer,
@@ -154,21 +154,29 @@ impl Solver {
         }
         let all = frame.inputs.len() == self.channels.len();
         if !self.ready {
-            if !all {
+            if !all
+                || self.channels.iter().any(|c| {
+                    samples[c.index].is_none_or(|(at, _, confidence)| {
+                        confidence <= 0. || c.motion.calibration_gap(at)
+                    })
+                })
+            {
                 self.reset();
                 frame.status = "waiting";
                 return frame;
             }
             let start = *self.started.get_or_insert(us);
+            let mut observed = us;
             for c in &mut self.channels {
                 let (at, q, _) = samples[c.index].unwrap();
-                if !c.motion.calibrate(at, q) {
+                observed = observed.min(at);
+                if !c.motion.calibrate(at, q, at.saturating_sub(start)) {
                     self.reset();
                     frame.status = "moving";
                     return frame;
                 }
             }
-            frame.progress = ((us - start) as f64 / 500000.).min(1.);
+            frame.progress = (observed.saturating_sub(start) as f64 / NEUTRAL_US as f64).min(1.);
             if frame.progress < 1. || !self.channels.iter().all(|c| c.motion.ready()) {
                 return frame;
             }
@@ -199,6 +207,75 @@ pub(crate) fn synthetic_roles(count: usize) -> Roles {
         .enumerate()
         .map(|(i, role)| (format!("{}:0", i + 1), role.to_string()))
         .collect()
+}
+
+#[test]
+fn staggered_boards_wait_for_the_last_fresh_sample() {
+    let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true).unwrap();
+    let mut boards: [Board; 6] = std::array::from_fn(|_| Board::default());
+    for us in (0..=520_000).step_by(2000) {
+        let mut snapshots = Vec::new();
+        for (i, board) in boards.iter_mut().enumerate() {
+            let id = i as u16 + 1;
+            if us % 10_000 == 0 && !(i == 5 && (500_000..520_000).contains(&us)) {
+                let p = Packet {
+                    us,
+                    board: id,
+                    seq: us / 10_000,
+                    kind: 17,
+                    metadata: Default::default(),
+                    rssi: None,
+                    rotations: vec![(0, Q::IDENTITY.to_array())],
+                };
+                board.ingest(&p, &p.metadata);
+            }
+            snapshots.push(board.snapshot(id, us));
+        }
+        let f = solver.step(us, &snapshots, Anchors::default());
+        if us < 520_000 {
+            assert!(f.progress < 1. && f.joints.is_empty());
+        } else {
+            assert_eq!(f.status, "tracking");
+        }
+    }
+}
+
+#[test]
+fn calibration_requires_observed_stillness_across_the_window() {
+    let mut solver = Solver::build(&Config::default(), &synthetic_roles(1), true).unwrap();
+    let mut board = Board::default();
+    let mut step = |us: u64, angle: Option<f64>| {
+        if let Some(deg) = angle {
+            let p = Packet {
+                us,
+                board: 1,
+                seq: us,
+                kind: 17,
+                metadata: Default::default(),
+                rssi: None,
+                rotations: vec![(0, Q::from_rotation_y(deg.to_radians()).to_array())],
+            };
+            board.ingest(&p, &p.metadata);
+        }
+        solver.step(us, &[board.snapshot(1, us)], Anchors::default())
+    };
+    // The running mean trails this slow turn by only 2.5 degrees.
+    for i in 0..50 {
+        assert!(step(i * 10_000, Some(i as f64 / 10.)).joints.is_empty());
+    }
+    assert_eq!(step(500_000, Some(5.)).status, "moving");
+    for i in 51..101 {
+        assert!(step(i * 10_000, Some(5.)).joints.is_empty());
+    }
+    let stalled = step(1_010_000, None);
+    assert!(stalled.progress < 1. && stalled.joints.is_empty());
+    // Quiet after a long gap: there is a raw pose but zero confidence.
+    step(1_080_000, Some(5.));
+    assert_eq!(step(1_082_000, None).status, "waiting");
+    for i in 109..159 {
+        assert!(step(i * 10_000, Some(5.)).joints.is_empty());
+    }
+    assert_eq!(step(1_590_000, Some(5.)).status, "tracking");
 }
 
 #[test]

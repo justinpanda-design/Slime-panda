@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 pub const TICK: u64 = 2_000;
 pub const TIMEOUT: u64 = 1_000_000;
-const STALE: u64 = 100_000;
+pub(crate) const STALE: u64 = 100_000;
 const GAP: u64 = 50_000;
 
 #[derive(Default)]

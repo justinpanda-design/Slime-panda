@@ -157,3 +157,9 @@ December 23, 2026. [Isolated leg solver experiment](solver.md#relative-yaw-exper
 The midpoint corrupted axial twist, so a second check compares the longitudinal shin direction with the hinge plane. This rejected all twist and vertical-shin samples. The latter gives up a potential improvement where independent evidence is missing. Preserving thigh heading addressed the shin-only regression but left most thigh drift. None of the alternatives identifies the source of disagreement reliably enough for automatic application. No live behavior changed.
 
 Final workspace runs: 69 debug and 61 release tests passed. Windows Application Control (4551) blocked bridge library, wire and server harnesses in both profiles and the release CLI harness. The release executable separately completed `stance-check --stress`. Formatting and strict release Clippy passed.
+
+## Neutral calibration under stalls and slow motion
+
+The previous running mean could follow a 5° turn over 500 ms while each sample stayed within 2.5° of the updated mean. Comparing the beginning and end of the hold rejected that turn while still accepting alternating ±2° noise. The six-board regression held the sixth board's last sample at 490 ms and confirmed that calibration completed only on receiving its 520 ms update. A separate regression covers zero-confidence recovery and a subsequent successful hold. See [calibration rules](solver.md#neutral-calibration).
+
+Final debug and release workspace runs passed 71 and 63 tests respectively. Windows Application Control (4551) blocked the bridge library, wire and server harnesses in both profiles, plus the release CLI harness and release benchmark. Formatting and strict release Clippy passed. A debug `bridge-check --pipes --stress --runs 100` retained 234 positions, 78 blocked ticks, 42 coalesced updates and 10 ms simulated origin exposure. Debug median 35.6467 ms and p99 40.1604 ms cover both sessions combined. No physical test was performed.

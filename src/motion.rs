@@ -1,9 +1,16 @@
 //! Per-sensor neutral alignment, adaptive filtering and bounded angular extrapolation.
 use glam::{DQuat as Q, DVec3 as V};
 
+pub(crate) const NEUTRAL_US: u64 = 500_000;
+const END_WINDOW_US: u64 = 100_000;
+const STILL_LIMIT: f64 = 3_f64.to_radians();
+
 #[derive(Default)]
 pub struct Motion {
     neutral: Option<Q>,
+    initial_mean: Option<Q>,
+    final_mean: Option<Q>,
+    final_samples: u32,
     raw: Q,
     filtered: Q,
     velocity: V,
@@ -17,7 +24,7 @@ fn nearest(q: Q, reference: Q) -> Q {
 }
 
 impl Motion {
-    pub fn calibrate(&mut self, us: u64, q: Q) -> bool {
+    pub fn calibrate(&mut self, us: u64, q: Q, elapsed: u64) -> bool {
         if self.last == Some(us) {
             return true;
         }
@@ -27,8 +34,28 @@ impl Motion {
         let next = mean
             .slerp(nearest(q, mean), 1. / (self.samples + 1) as f64)
             .normalize();
-        if next.angle_between(q) > 3_f64.to_radians() {
+        if next.angle_between(q) > STILL_LIMIT {
             return false;
+        }
+        // A steady slow turn can stay inside the running mean's tolerance.
+        // Compare separated windows so alternating jitter still averages out.
+        if elapsed <= END_WINDOW_US {
+            self.initial_mean = Some(next);
+        }
+        if elapsed >= NEUTRAL_US - END_WINDOW_US {
+            let mean = self.final_mean.unwrap_or(q);
+            self.final_samples += 1;
+            let end = mean
+                .slerp(nearest(q, mean), 1. / f64::from(self.final_samples))
+                .normalize();
+            self.final_mean = Some(end);
+            if elapsed >= NEUTRAL_US
+                && self
+                    .initial_mean
+                    .is_some_and(|first| first.angle_between(end) > STILL_LIMIT)
+            {
+                return false;
+            }
         }
         self.samples += 1;
         self.neutral = Some(next);
@@ -36,7 +63,11 @@ impl Motion {
         true
     }
     pub fn ready(&self) -> bool {
-        self.samples >= 5
+        self.samples >= 5 && self.final_samples >= 2
+    }
+    pub fn calibration_gap(&self, us: u64) -> bool {
+        self.last
+            .is_some_and(|t| us < t || us - t >= crate::tracking::STALE)
     }
     // Alternating errors add to mean speed but cancel in the velocity vector.
     fn consistency(&self) -> f64 {
@@ -112,19 +143,23 @@ mod tests {
     #[test]
     fn calibration_accepts_bounded_noise_and_rejects_turn() {
         let mut f = Motion::default();
-        for i in 0..50 {
+        for i in 0..=50 {
             let deg: f64 = if i % 2 == 0 { 2. } else { -2. };
-            assert!(f.calibrate(i * 10_000, Q::from_rotation_y(deg.to_radians())));
+            assert!(f.calibrate(i * 10_000, Q::from_rotation_y(deg.to_radians()), i * 10_000));
         }
         assert!(f.ready());
-        assert!(!f.calibrate(500_000, Q::from_rotation_y(0.3)));
+        assert!(!f.calibrate(510_000, Q::from_rotation_y(0.3), 510_000));
     }
     #[test]
     fn mount_and_antipodes() {
         let mut f = Motion::default();
         let mount = Q::from_rotation_x(1.2);
         for i in 0..6 {
-            assert!(f.calibrate(i * 10000, if i % 2 == 0 { mount } else { -mount }));
+            assert!(f.calibrate(
+                i * 10000,
+                if i % 2 == 0 { mount } else { -mount },
+                i * 10000
+            ));
         }
         let turn = Q::from_rotation_y(0.7);
         f.update(200000, -turn * mount, true);

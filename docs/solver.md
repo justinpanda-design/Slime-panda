@@ -13,7 +13,7 @@ $app = ".\target\release\SlimePanda.exe"
 & $app serve --viewer 8787 --roles state/roles.json --seconds 120 --capture captures/body-01.svr
 ```
 
-4. Face forward, stand upright with feet parallel and arms at your sides. Hold for at least half a second. Each assigned sensor must have five or more distinct fresh updates. A deviation beyond 3° from the updated mean restarts calibration. `Waiting for sensors` indicates an absent or stale input; inspect the terminal sensor rows. A new board handshake restarts neutral calibration for the mapped skeleton. If the pose is misaligned, return to neutral and restart, or send the reset message below.
+4. Face forward, stand upright with feet parallel and arms at your sides. Hold for at least half a second, until all assigned trackers have supplied fresh samples. `Waiting for sensors` indicates an absent, stale or recovering input; inspect the terminal sensor rows. A new board handshake restarts neutral calibration for the mapped skeleton. If the pose is misaligned, return to neutral and restart, or send the reset message below.
 5. Check one leg at a time, then slow knee bends and turns. Watch the active input count and knee angles. A partial pose estimates missing segments from parent orientations. `Signal lost` suppresses the entire skeleton when all inputs are stale. The visualizer centers the camera on the pelvis.
 6. After the timed run, reopen official SlimeVR for normal use. To inspect the recording, run one of:
 
@@ -23,6 +23,12 @@ $app = ".\target\release\SlimePanda.exe"
 ```
 
 The replay solver samples the Phase 2 state at virtual 500 Hz and exports at approximately 60 Hz. HTML supports up to 180 seconds and JSON lines up to one hour. New filenames are required. Live sensor status, external anchors and reset messages are absent from SVN1 recordings. Use `--skeleton` to capture actual solved frames in an external consumer if needed. Synthetic sine recordings use the six example roles by default. Live captures use `--roles` or the saved registry. Recorder-only IDs are session-local.
+
+## Neutral calibration
+
+Progress follows the oldest of the latest assigned sensor observations. Each sensor needs at least five distinct samples, including two or more from 400 ms onward and one at or after 500 ms. Repeated solver ticks cannot finish the hold by themselves. Missing or zero-confidence observations, a backwards timestamp or a gap of at least 100 ms restart the hold. Repeated gaps over 50 ms can keep an input in recovery and prevent calibration.
+
+Two checks detect movement. A sample over 3° from the updated running mean restarts the hold. The solver also compares the mean through 100 ms with the mean from 400 ms onward. If these differ by over 3° at completion, the solver requests a new hold. This catches gradual turns that stay near the running mean. These checks apply during calibration; after calibration a temporary signal loss can still yield a partial skeleton.
 
 ## Geometry and configuration
 
