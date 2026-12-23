@@ -6,6 +6,8 @@ use anyhow::{Context, Result, ensure};
 use glam::{DQuat as Q, DVec3 as V, EulerRot};
 use serde::Serialize;
 use std::{io::Read, path::Path};
+mod continuity;
+use continuity::Continuity;
 
 #[derive(Default, Serialize)]
 pub(crate) struct Scores {
@@ -23,10 +25,20 @@ struct Errors {
     limited_swing_rms_mm: f64,
     wider_hinge_rms_mm: f64,
     direct_rms_mm: f64,
+    continuity_rms_mm: f64,
+    continuity_peak_mm: f64,
+    adaptive_rms_mm: f64,
+    adaptive_peak_mm: f64,
+    axis_switches: usize,
+    discontinuities: usize,
+    reversed_samples: usize,
+    extended_samples: usize,
+    #[serde(skip)]
+    history: [Continuity; 2],
 }
 
 impl Errors {
-    fn add(&mut self, thigh: Q, shin: Q, expected: V) {
+    fn add(&mut self, side: usize, thigh: Q, shin: Q, expected: V) {
         let mut rot = [None; 13];
         // Co-rotate the pelvis with the thigh to isolate the knee constraint.
         rot[0] = Some(thigh);
@@ -61,6 +73,17 @@ impl Errors {
             angle.clamp((-5_f64).to_radians(), 165_f64.to_radians())
         };
         self.wider_hinge_rms_mm += score(thigh * Q::from_rotation_x(-widened) * V::NEG_Y);
+        let preview = self.history[side].step(thigh, shin);
+        self.axis_switches += usize::from(preview.switched);
+        self.discontinuities += usize::from(preview.discontinuity);
+        self.reversed_samples += usize::from(preview.reversed);
+        self.extended_samples += usize::from(preview.extended);
+        let squared = score(preview.constrained);
+        self.continuity_rms_mm += squared;
+        self.continuity_peak_mm = self.continuity_peak_mm.max(squared.sqrt());
+        let squared = score(preview.adaptive);
+        self.adaptive_rms_mm += squared;
+        self.adaptive_peak_mm = self.adaptive_peak_mm.max(squared.sqrt());
     }
     fn finish(&mut self, count: usize) {
         for sum in [
@@ -69,6 +92,8 @@ impl Errors {
             &mut self.limited_swing_rms_mm,
             &mut self.wider_hinge_rms_mm,
             &mut self.direct_rms_mm,
+            &mut self.continuity_rms_mm,
+            &mut self.adaptive_rms_mm,
         ] {
             *sum = (*sum / count as f64).sqrt();
         }
@@ -152,9 +177,15 @@ fn parse(text: &str) -> Result<Scores> {
         .trim()
         .parse()?;
     ensure!((2..=100_000).contains(&frames), "invalid frame count");
+    let period: f64 = lines
+        .next()
+        .and_then(|s| s.strip_prefix("Frame Time:"))
+        .context("missing frame time")?
+        .trim()
+        .parse()?;
     ensure!(
-        lines.next().is_some_and(|s| s.starts_with("Frame Time:")),
-        "missing frame time"
+        (period - 1. / 120.).abs() < 0.00001,
+        "expected 120 Hz CMU conversion"
     );
     let mut result = Scores {
         frames: frames - 1,
@@ -183,7 +214,7 @@ fn parse(text: &str) -> Result<Scores> {
                 row[j + 2].to_radians(),
             )
         };
-        for i in [1, 6] {
+        for (side, i) in [1, 6].into_iter().enumerate() {
             let basis = Q::from_rotation_y(std::f64::consts::PI);
             let upper = basis * rotation(0) * rotation(i) * rotation(i + 1);
             let lower = upper * rotation(i + 2);
@@ -201,8 +232,9 @@ fn parse(text: &str) -> Result<Scores> {
             // as the world frame. Otherwise flexion reads as extension.
             let thigh = upper * Q::from_rotation_arc(V::NEG_Y, a) * basis.conjugate();
             let shin = lower * Q::from_rotation_arc(V::NEG_Y, b) * basis.conjugate();
-            result.ideal.add(thigh, shin, expected);
+            result.ideal.add(side, thigh, shin, expected);
             result.shin_yaw_5deg.add(
+                side,
                 thigh,
                 Q::from_rotation_y(5_f64.to_radians()) * shin,
                 expected,
@@ -213,6 +245,64 @@ fn parse(text: &str) -> Result<Scores> {
     result.ideal.finish(2 * result.frames);
     result.shin_yaw_5deg.finish(2 * result.frames);
     Ok(result)
+}
+
+#[test]
+fn reference_clip_checks_are_local() {
+    // The corpus is optional; ordinary builds must not require user data.
+    assert!(parse("MOTION").is_err());
+    assert!(parse(&format!("{}MOTION", " ".repeat(65537))).is_err());
+}
+
+#[cfg(test)]
+fn verify_reference(id: &str, report: &Scores) {
+    // Independent matrix calculations: two leg frames in the original
+    // +Z-forward BVH basis, with no quaternion or solver calls.
+    let (switches, reversed, jumps, base, continuous, adaptive, biased) = match id {
+        "111_03" => (4, 180, 0, 112.090, 5.594, 0., 10.046),
+        "111_12" => (4, 96, 2, 87.614, 0.009, 0., 11.845),
+        "133_01" => (0, 0, 0, 0.028, 0.028, 0.028, 7.287),
+        "133_02" => (0, 0, 0, 0.028, 0.028, 0.028, 6.896),
+        "69_71" => (0, 0, 0, 13.394, 13.394, 1.194, 3.411),
+        "22_14" => (0, 0, 0, 10.214, 10.214, 0., 2.174),
+        "114_16" => (0, 0, 0, 1.099, 1.099, 0., 10.905),
+        "75_16" => (0, 0, 3, 0.225, 0.225, 0.225, 6.084),
+        _ => return,
+    };
+    let x = &report.ideal;
+    assert_eq!(
+        (x.axis_switches, x.reversed_samples, x.discontinuities),
+        (switches, reversed, jumps),
+        "{id}"
+    );
+    for (actual, expected) in [
+        (x.current_rms_mm, base),
+        (x.continuity_rms_mm, continuous),
+        (x.adaptive_rms_mm, adaptive),
+        (report.shin_yaw_5deg.adaptive_rms_mm, biased),
+    ] {
+        assert!(
+            (actual - expected).abs() < 0.002,
+            "{id}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the ten additional CMU clips; see docs/pose-validation.md"]
+fn additional_motion_corpus() -> Result<()> {
+    for id in [
+        "133_01", "133_02", "111_12", "114_16", "143_18", "10_01", "49_06", "75_16", "22_14",
+        "69_71",
+    ] {
+        let file = format!("target/cmu-validation/{id}.bvh");
+        let report = check(Path::new(&file)).with_context(|| file)?;
+        println!("{id} {}", serde_json::to_string(&report)?);
+        assert!(report.ideal.direct_rms_mm < 1e-6);
+        assert!(report.ideal.adaptive_rms_mm.is_finite());
+        verify_reference(id, &report);
+    }
+    Ok(())
 }
 
 #[test]
@@ -229,6 +319,7 @@ fn public_motion_corpus() -> Result<()> {
         assert!(report.ideal.direct_rms_mm < 1e-6);
         assert!(report.ideal.limited_swing_rms_mm <= report.ideal.current_rms_mm + 1e-6);
         assert!(report.shin_yaw_5deg.direct_rms_mm < 39.);
+        verify_reference(id, &report);
     }
     Ok(())
 }
@@ -278,9 +369,9 @@ fn flexion_axis_and_residual_swing() {
     let shin = Q::from_rotation_x(-0.4);
     let expected = (thigh * V::NEG_Y + shin * V::NEG_Y) * 0.44;
     let mut score = Errors::default();
-    score.add(thigh, shin, expected);
+    score.add(0, thigh, shin, expected);
     assert!(score.current_peak_mm < 1e-6);
-    score.add(thigh, Q::from_rotation_z(0.1) * shin, expected);
+    score.add(0, thigh, Q::from_rotation_z(0.1) * shin, expected);
     assert!(score.current_peak_mm < 2.);
     assert!(score.limited_swing_rms_mm > score.current_rms_mm);
     assert!(parse("HIERARCHY\nMOTION\nFrames: 2").is_err());

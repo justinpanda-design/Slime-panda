@@ -19,6 +19,7 @@
 - Tested independent synthetic thigh heading cues with outages, neutral offsets and shifts after calibration.
 - Added seeded network simulations, public CMU knee comparisons and asymmetric pose tests. Corrected knee projection near the angle wrap.
 - Reused sensor snapshot and publication buffers, strengthened offline bridge invalidation and added fault markers, sensor history and pinned poses in Motion Lab.
+- Expanded offline comparisons to 18 motion clips, paired axis reversals, sustained knee flexion, sensor displacement and prediction during sudden changes of direction.
 - Added `baseline` for offline six-board coverage, phase timing, stillness and return-angle checks on two-minute recordings.
 - Added `bridge-check --stress` for output backpressure, delayed activation, split input and abrupt disconnection. `--pipes` runs either scenario over private anonymous OS pipes.
 - Preserved the original headset observation time through publication, cleared session state on negotiation timeout, and kept blocked invalidations pending while sharing retry capacity with motion.

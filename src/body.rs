@@ -189,7 +189,7 @@ fn arm(start: V, goal: V, pole: V, a: f64, b: f64) -> (V, V) {
 
 // Project onto the closest point of the permitted circular arc. Clamping
 // signed atan2 directly sends -179° to extension, while +179° folds the leg.
-fn knee_bend(down: V) -> f64 {
+pub(crate) fn knee_bend(down: V) -> f64 {
     const MAX: f64 = 155_f64.to_radians();
     if down.y.hypot(down.z) < 1e-8 {
         return 0.;

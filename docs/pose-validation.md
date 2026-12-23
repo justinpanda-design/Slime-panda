@@ -102,3 +102,47 @@ hyperextension, while swing admits lateral error under drift. The clips
 exercise motion outside our synthetic generator; the reference and
 virtual sensor inputs share BVH rotations. Small errors show agreement
 with the converted skeleton. These are not end-to-end accuracy numbers.
+
+## Axis continuity and adaptive flexion
+
+The expanded corpus adds `133_01`, `133_02`, `111_12`, `114_16`,
+`143_18`, `10_01`, `49_06`, `75_16`, `22_14` and `69_71` from the
+same mirror. Both corpus tests passed in debug, covering 22,098 frames.
+Run `.\dev.cmd test --locked --bin SlimePanda motion_corpus -- --ignored --nocapture`.
+The reader requires 120 Hz because the detector uses per-frame changes.
+
+Four transitions in the left leg of `111_03` reverse the apparent bend.
+Both bone frames turn about 180° around their long axes while bone
+directions change little. The causal preview toggles the thigh's axis
+convention only when both orientations are within 20° of such a flip,
+both bends exceed 20° in magnitude and their signed sum is within 15°
+of zero. If both orientations instead jump over 60°, the preview resets
+deep-flexion history and chooses the reversed convention only for an
+apparent bend below −20°. All frames remain in the score. `111_12` had
+two such interruptions in addition to four paired flips. This clip
+informed the reset rule, so it is a development case.
+
+The adaptive preview also increases the 155° cap by up to 10°. Its
+evidence counter rises by one to a maximum of ten for bends of 145–175°
+with less than 5° lateral deviation and falls by two otherwise. Each
+count above five permits 2° extra when the current sample also qualifies.
+The lower bound stays at 0°. No reference positions enter either preview.
+
+| Clip | Current | Axis continuity | Adaptive | Current + yaw | Adaptive + yaw |
+|---|---:|---:|---:|---:|---:|
+| 111_03 Crawl | 112.09 | 5.59 | <0.001 | 112.45 | 10.05 |
+| 111_12 Lie down | 87.61 | 0.009 | <0.001 | 88.30 | 11.85 |
+| 133_01 Walk and crawl | 0.028 | 0.028 | 0.028 | 7.29 | 7.29 |
+| 133_02 Walk and crawl | 0.028 | 0.028 | 0.028 | 6.90 | 6.90 |
+| 22_14 Alternating squats | 10.21 | 10.21 | <0.001 | 10.38 | 2.17 |
+| 69_71 Squat and lift | 13.39 | 13.39 | 1.19 | 13.63 | 3.41 |
+| 141_32 Cross legs | 22.93 | 22.93 | 22.93 | 24.36 | 24.36 |
+
+Values are hip-relative ankle RMS in mm. Yaw is the same +5° shin
+disturbance as above. An independent rotation-matrix calculation in the
+original +Z coordinate system agreed within 0.002 mm on eight selected
+clips. An earlier PowerShell calculation using an unavailable `Math.Clamp`
+was discarded. The two subject 111 clips account for all paired flips.
+This evidence concerns BVH coordinate conventions. A flip missed during
+an outage could leave the preview on the wrong branch indefinitely.
+Neither preview changes live tracking or the solver's anatomical limits.

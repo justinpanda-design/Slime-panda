@@ -1,12 +1,14 @@
 //! Receiver timestamps exclude transit time. Keep source times in the
 //! simulator only, so we can quantify that blind spot without leaking truth.
 use super::*;
+mod lead;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub(crate) struct Matrix {
     seed: u64,
     cycles: u32,
     profiles: Vec<Profile>,
+    sharp_reversals: Vec<Profile>,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -29,6 +31,18 @@ struct Profile {
     strict_rms_mm: f64,
     strict_peak_mm: f64,
     worst_recovery_ms: u64,
+    lead_rms_mm: f64,
+    lead_peak_mm: f64,
+    reversal: Comparison,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+struct Comparison {
+    paired_ankles: u64,
+    rms_mm: f64,
+    peak_mm: f64,
+    lead_rms_mm: f64,
+    lead_peak_mm: f64,
 }
 
 // SplitMix64. Draw the same three values per transmission in every profile.
@@ -53,16 +67,38 @@ pub(crate) fn run(seed: u64, cycles: u32) -> Result<Matrix> {
         (30, 40, true),
     ]
     .into_iter()
-    .map(|(loss, delay, blackout)| trial(seed, cycles, loss, delay, blackout))
+    .map(|(loss, delay, blackout)| trial(seed, cycles, loss, delay, blackout, false))
     .collect::<Result<_>>()?;
+    let sharp_reversals = [0, 40]
+        .into_iter()
+        .map(|delay| trial(seed, cycles, 0, delay, false, true))
+        .collect::<Result<_>>()?;
     Ok(Matrix {
         seed,
         cycles,
         profiles,
+        sharp_reversals,
     })
 }
 
-fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> Result<Profile> {
+// Replace the step with a triangular thigh swing. Keep the head, pelvis
+// and opposite leg stationary; the velocity changes sign at 5,800 ms.
+fn sharp_step(ms: u64, side: usize) -> Motion {
+    let mut m = reference(0, side);
+    let angle = 45_f64.to_radians() * (1. - ms.abs_diff(5800) as f64 / 300.).max(0.);
+    m.pitch[2 + side] = angle;
+    m.ankles[side] += V::new(0., 1. - angle.cos(), -angle.sin()) * 0.44;
+    m
+}
+
+fn trial(
+    mut state: u64,
+    cycles: u32,
+    loss: u64,
+    delay: u64,
+    blackout: bool,
+    sharp: bool,
+) -> Result<Profile> {
     let mut strict_count = 0u64;
     let mut report = Profile {
         blackout,
@@ -74,6 +110,9 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
     let mut snapshots = Vec::with_capacity(6);
     let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut session = Session::default();
+    let mut lead_session = Session::default();
+    let mut lead_solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
+    let mut history = [const { lead::History::new() }; 6];
     let mut bytes = Vec::with_capacity(256);
     let mut sources = [0; 6];
     let mut pending = false;
@@ -92,8 +131,14 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
     for tick in 0..u64::from(cycles) * 5000 {
         let us = tick * TICK;
         let ms = us / 1000 % 10_000;
-        let motion = reference(ms, (tick / 5000 % 2) as usize);
+        let moving = (tick / 5000 % 2) as usize;
+        let motion = if sharp && (4800..6800).contains(&ms) {
+            sharp_step(ms, moving)
+        } else {
+            reference(ms, moving)
+        };
         stance::headset(&mut session, us, motion.head, &mut bytes)?;
+        stance::headset(&mut lead_session, us, motion.head, &mut bytes)?;
         let slot = (tick % 21) as usize;
         if tick % 5 == 0 {
             for (i, pitch) in motion.pitch.into_iter().enumerate() {
@@ -139,6 +184,12 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
             b.snapshot_at(i as u16 + 1, us, &mut snapshots, i);
         }
         let solved = session.step(us, &snapshots, &mut solver)?;
+        // Baseline consumed the original snapshots. Change only rotations;
+        // the next tick rebuilds every snapshot from the unmodified boards.
+        for (h, snapshot) in history.iter_mut().zip(&mut snapshots) {
+            h.apply(us, &mut snapshot.poses[0]);
+        }
+        let advanced = lead_session.step(us, &snapshots, &mut lead_solver)?;
         if ms < 700 {
             continue;
         }
@@ -148,6 +199,11 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
         let mut both = true;
         for (side, expected) in motion.ankles.iter().enumerate() {
             let point = session.joint(us, &solved, side + 1);
+            let predicted = lead_session.joint(us, &advanced, side + 1);
+            ensure!(
+                point.is_some() == predicted.is_some(),
+                "lead changed eligibility at {us}"
+            );
             let chain = [0, 1, 2 + side, 4 + side];
             let ready = chain.iter().all(|&i| snapshots[i].poses[0].confidence > 0.);
             ensure!(
@@ -155,7 +211,8 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
                 "eligibility mismatch at {us} side {side}"
             );
             ensure!(
-                session.candidate(us, &solved, side + 1).is_none(),
+                session.candidate(us, &solved, side + 1).is_none()
+                    && lead_session.candidate(us, &advanced, side + 1).is_none(),
                 "inferred foot escaped"
             );
             if blackout && (3640..3800).contains(&ms) {
@@ -167,11 +224,23 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
                 }
             } else {
                 report.scored_ankles += 1;
-                if let Some(p) = point {
+                if let (Some(p), Some(q)) = (point, predicted) {
                     let age = (us - chain.into_iter().map(|i| sources[i]).min().unwrap()) / 1000;
                     report.max_source_age_ms = report.max_source_age_ms.max(age);
                     report.source_age_at_least_100ms += u64::from(age >= 100);
                     let error = p.distance(*expected) * 1000.;
+                    let lead_error = q.distance(*expected) * 1000.;
+                    ensure!(lead_error.is_finite(), "nonfinite lead ankle");
+                    report.lead_rms_mm += lead_error * lead_error;
+                    report.lead_peak_mm = report.lead_peak_mm.max(lead_error);
+                    if side == moving && (5800..5900).contains(&ms) {
+                        let r = &mut report.reversal;
+                        r.paired_ankles += 1;
+                        r.rms_mm += error * error;
+                        r.peak_mm = r.peak_mm.max(error);
+                        r.lead_rms_mm += lead_error * lead_error;
+                        r.lead_peak_mm = r.lead_peak_mm.max(lead_error);
+                    }
                     if chain
                         .iter()
                         .all(|&i| snapshots[i].poses[0].age_us.is_some_and(|v| v < 60_000))
@@ -201,6 +270,12 @@ fn trial(mut state: u64, cycles: u32, loss: u64, delay: u64, blackout: bool) -> 
     }
     report.available_fraction = report.available_ankles as f64 / report.scored_ankles as f64;
     report.rms_mm = (report.rms_mm / report.available_ankles as f64).sqrt();
+    report.lead_rms_mm = (report.lead_rms_mm / report.available_ankles as f64).sqrt();
+    let r = &mut report.reversal;
+    if r.paired_ankles > 0 {
+        r.rms_mm = (r.rms_mm / r.paired_ankles as f64).sqrt();
+        r.lead_rms_mm = (r.lead_rms_mm / r.paired_ankles as f64).sqrt();
+    }
     report.strict_available_fraction = strict_count as f64 / report.scored_ankles as f64;
     report.strict_rms_mm = (report.strict_rms_mm / strict_count as f64).sqrt();
     Ok(report)
@@ -214,8 +289,21 @@ fn seeded_loss_is_repeatable_and_exposes_transit_age() -> Result<()> {
     assert_eq!(clean.available_fraction, 1.);
     assert_eq!(clean.max_source_age_ms, 8);
     assert!(clean.peak_mm < 14.);
+    assert!(clean.lead_rms_mm > clean.rms_mm);
+    assert!(clean.reversal.lead_rms_mm < clean.reversal.rms_mm);
+    let sharp = &a.sharp_reversals[0].reversal;
+    assert!(sharp.lead_rms_mm > sharp.rms_mm);
+    assert!(sharp.lead_peak_mm > sharp.peak_mm);
     assert_eq!(a.profiles[1].worst_recovery_ms, 10);
     assert_eq!(a.profiles[2].random_drops, 0);
+    for (regular, sharp) in [clean, &a.profiles[2]].into_iter().zip(&a.sharp_reversals) {
+        assert_eq!(regular.delay_max_ms, sharp.delay_max_ms);
+        assert_eq!(regular.rejected_late, sharp.rejected_late);
+        assert_eq!(regular.available_ankles, sharp.available_ankles);
+        assert_eq!(regular.reversal.paired_ankles, 100);
+        assert_eq!(sharp.reversal.paired_ankles, 100);
+        assert!(sharp.reversal.peak_mm > regular.reversal.peak_mm);
+    }
     assert_eq!(a.profiles[3].rejected_late, 0);
     for profile in &a.profiles[4..] {
         assert_eq!(profile.blackout_drops, 360);
@@ -228,5 +316,49 @@ fn seeded_loss_is_repeatable_and_exposes_transit_age() -> Result<()> {
     assert!(severe.source_age_at_least_100ms > 0);
     assert!(severe.strict_available_fraction < severe.available_fraction);
     assert!(severe.strict_peak_mm < severe.peak_mm);
+    Ok(())
+}
+
+#[test]
+#[ignore = "60-cycle comparison against the independent pitch-only calculation"]
+fn pitch_reference_comparison() -> Result<()> {
+    for (delay, sharp, expected) in [
+        (0, false, [3.36, 4.84, 11.26, 15.16, 1.25, 1.02, 2.06, 1.59]),
+        (
+            40,
+            false,
+            [9.27, 10.44, 51.03, 69.83, 2.41, 2.02, 7.16, 7.20],
+        ),
+        (
+            0,
+            true,
+            [3.45, 5.11, 25.57, 34.78, 6.31, 8.85, 22.00, 26.60],
+        ),
+        (
+            40,
+            true,
+            [9.84, 11.06, 68.19, 95.88, 25.10, 30.07, 68.19, 95.88],
+        ),
+    ] {
+        let p = trial(20261223, 60, 0, delay, false, sharp)?;
+        let r = &p.reversal;
+        assert_eq!((p.available_ankles, r.paired_ankles), (498_000, 3_000));
+        let actual = [
+            p.rms_mm,
+            p.lead_rms_mm,
+            p.peak_mm,
+            p.lead_peak_mm,
+            r.rms_mm,
+            r.lead_rms_mm,
+            r.peak_mm,
+            r.lead_peak_mm,
+        ];
+        for (value, reference) in actual.into_iter().zip(expected) {
+            assert!(
+                (value - reference).abs() < 0.05,
+                "{value} vs {reference}, delay={delay} sharp={sharp}"
+            );
+        }
+    }
     Ok(())
 }

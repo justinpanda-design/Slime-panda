@@ -17,6 +17,9 @@ use std::{
 
 type Roles = BTreeMap<String, String>;
 
+#[cfg(test)]
+mod mount;
+
 #[derive(Args)]
 pub struct Solve {
     input: PathBuf,

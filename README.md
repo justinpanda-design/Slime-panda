@@ -29,7 +29,7 @@ For the six-role example, run `.\target\release\SlimePanda.exe stance-check` to 
 
 Run `.\target\release\SlimePanda.exe soak-check --cycles 360` for [one simulated hour](docs/solver.md#offline-reliability-check) of sitting, crouching, stepping, packet faults and bridge recovery. Motion Lab replays with sensor faults include **Next input issue** to pause at each change.
 
-`network-check --cycles 60 --seed 20261223` compares [nine packet schedules](docs/network-validation.md) with identical movement. `cmu-check <file.bvh>` scores the knee model on a [supported public motion capture clip](docs/pose-validation.md#public-motion-capture). [Motion Lab](docs/motion-lab.md) can pin a pose, inspect sensor history and jump between faults.
+`network-check --cycles 60 --seed 20261223` compares [nine packet schedules and two reversal controls](docs/network-validation.md). `cmu-check <file.bvh>` scores the knee model and axis continuity previews on a [supported public motion capture clip](docs/pose-validation.md#public-motion-capture). See also [six-board mounting tests](docs/mount-validation.md). [Motion Lab](docs/motion-lab.md) can pin a pose, inspect sensor history and jump between faults.
 
 ```powershell
 .\target\release\SlimePanda.exe bridge-check
