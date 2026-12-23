@@ -56,6 +56,12 @@ Each run scores 10,000 ticks against the clean reference. Planted ankle error me
 
 The two `preview_` RMS values score a possible correction over the same ticks as their uncorrected counterparts. During estimated contact the preview moves the ankle horizontally toward a 40 ms exponential average, capped at 2 mm. The weight fades linearly to zero at 6 mm of vertical discrepancy. The preview never feeds back into detection or changes solved joints, exported poses or driver messages.
 
+### Adaptive preview
+
+`stance-check --stress` also reports `adaptive_` errors. The alternative estimates horizontal backtracking by subtracting the distance to the moving average from the exponentially decayed distance traveled (40 ms time constant). A straight slide produces zero excess. The correction weight rises linearly from zero at 0.8 mm excess to full at 1.8 mm. It ramps in over 100–200 ms from the start of a contact candidate and fades out at 2 mm vertical deviation from the moving average. The original height gate and 2 mm horizontal cap still apply. Both variants use fixed storage per ankle and only score hypothetical output.
+
+`floor_motion` feeds ankle points directly into the detector at 500 Hz. Each case settles for 500 ms and scores four seconds: a 25 mm/s slide, a 4 mm amplitude 2 Hz shuffle, a 1 Hz toe pivot of ±0.15 rad at 180 mm radius, a 9 mm high step with 35 mm horizontal travel, and the shuffle with 1.5 mm sinusoidal disturbances at 8 and 13 Hz. These isolate detection from IMU reconstruction. They cannot establish real toe contact.
+
 ## Optional loopback data channels
 
 ```powershell

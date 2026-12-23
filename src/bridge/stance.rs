@@ -143,6 +143,9 @@ struct Lift {
     max_lift_while_contact_mm: f64,
     preview_planted_horizontal_rms_mm: f64,
     preview_lifted_ankle_3d_rms_mm: f64,
+    adaptive_planted_horizontal_rms_mm: f64,
+    adaptive_lifted_ankle_3d_rms_mm: f64,
+    adaptive_peak_correction_mm: f64,
     planted_horizontal_rms_mm: f64,
     planted_horizontal_peak_mm: f64,
     lifted_ankle_3d_rms_mm: f64,
@@ -158,6 +161,7 @@ pub(crate) struct Stress {
     noise: Lift,
     drift: Lift,
     combined: Lift,
+    floor_motion: contact::FloorMotion,
 }
 
 // Key each perturbation by board, sample and axis so the two noisy runs
@@ -248,6 +252,14 @@ fn lifts(noise_offset: Option<u64>, drifting: bool) -> Result<Lift> {
         report.preview_planted_horizontal_rms_mm += preview_error.powi(2);
         let preview = contacts[moving].preview(swing, 0.08);
         report.preview_lifted_ankle_3d_rms_mm += (preview.distance(expected) * 1000.).powi(2);
+        let adaptive = contacts[1 - moving].adaptive(support, 0.08);
+        let error = (adaptive.x - x[1 - moving]).hypot(adaptive.z) * 1000.;
+        report.adaptive_planted_horizontal_rms_mm += error.powi(2);
+        let lifted = contacts[moving].adaptive(swing, 0.08);
+        report.adaptive_lifted_ankle_3d_rms_mm += (lifted.distance(expected) * 1000.).powi(2);
+        report.adaptive_peak_correction_mm = report
+            .adaptive_peak_correction_mm
+            .max(1000. * adaptive.distance(support).max(lifted.distance(swing)));
         let height = (expected.y - 0.08) * 1000.;
         if contact {
             report.max_lift_while_contact_mm = report.max_lift_while_contact_mm.max(height);
@@ -267,6 +279,9 @@ fn lifts(noise_offset: Option<u64>, drifting: bool) -> Result<Lift> {
         report.ticks += 1;
     }
     let n = f64::from(report.ticks);
+    report.adaptive_planted_horizontal_rms_mm =
+        (report.adaptive_planted_horizontal_rms_mm / n).sqrt();
+    report.adaptive_lifted_ankle_3d_rms_mm = (report.adaptive_lifted_ankle_3d_rms_mm / n).sqrt();
     report.preview_planted_horizontal_rms_mm =
         (report.preview_planted_horizontal_rms_mm / n).sqrt();
     report.preview_lifted_ankle_3d_rms_mm = (report.preview_lifted_ankle_3d_rms_mm / n).sqrt();
@@ -283,6 +298,7 @@ pub(crate) fn stress() -> Result<Stress> {
         noise: lifts(Some(0), false)?,
         drift: lifts(None, true)?,
         combined: lifts(Some(0), true)?,
+        floor_motion: contact::floor_motion(),
     })
 }
 
@@ -296,6 +312,8 @@ fn independent_noise_sequences() -> Result<()> {
         assert!(r.lifted_ankle_3d_rms_mm < 5.5);
         assert!(r.preview_planted_horizontal_rms_mm < r.planted_horizontal_rms_mm);
         assert!(r.preview_lifted_ankle_3d_rms_mm < r.lifted_ankle_3d_rms_mm + 0.1);
+        assert!(r.adaptive_planted_horizontal_rms_mm < r.planted_horizontal_rms_mm * 0.92);
+        assert!(r.adaptive_lifted_ankle_3d_rms_mm < r.lifted_ankle_3d_rms_mm + 0.01);
     }
     Ok(())
 }
@@ -317,6 +335,8 @@ fn alternating_lifts_are_repeatable() -> Result<()> {
         assert_eq!(case.raised_contact_ticks, 0);
         assert!(case.max_lift_while_contact_mm < 15.);
         assert!(case.preview_lifted_ankle_3d_rms_mm < case.lifted_ankle_3d_rms_mm + 0.1);
+        assert!(case.adaptive_peak_correction_mm <= 2.000001);
+        assert!(case.adaptive_lifted_ankle_3d_rms_mm <= case.lifted_ankle_3d_rms_mm + 0.01);
         assert!(case.planted_horizontal_rms_mm < planted_rms);
         assert!(case.planted_horizontal_peak_mm < planted_peak);
         assert!(case.lifted_ankle_3d_rms_mm < lifted_rms);
@@ -324,6 +344,10 @@ fn alternating_lifts_are_repeatable() -> Result<()> {
         assert!(case.lifted_knee_peak_error_deg < knee);
     }
     assert_ne!(r.noise, r.clean);
+    assert_eq!(r.clean.adaptive_peak_correction_mm, 0.);
+    assert_eq!(r.drift.adaptive_peak_correction_mm, 0.);
+    assert!(r.noise.adaptive_planted_horizontal_rms_mm < r.noise.planted_horizontal_rms_mm * 0.9);
+    assert!(r.combined.adaptive_planted_horizontal_rms_mm < r.combined.planted_horizontal_rms_mm);
     assert_ne!(r.drift, r.clean);
     assert_ne!(r.combined, r.noise);
     assert_ne!(r.combined, r.drift);

@@ -53,7 +53,9 @@ fn stance_modes_report_distinct_motion() {
         );
         let r: Value = serde_json::from_slice(&out.stdout).unwrap();
         if stress {
+            assert_eq!(r["floor_motion"]["slow_slide"]["adaptive_rms_mm"], 0.0);
             for name in ["clean", "noise", "drift", "combined"] {
+                assert!(r[name]["adaptive_peak_correction_mm"].is_number());
                 assert_eq!(r[name]["ticks"], 10_000);
                 assert!(r[name]["lifted_ankle_3d_rms_mm"].is_number());
             }

@@ -130,3 +130,11 @@ Keep corrections diagnostic-only: clean support and all lifted RMS scores worsen
 The [baseline command](validation.md#six-board-baseline) processes existing captures. A 120-second `simulate` run supplied 72,000 synthetic packets. The release CLI found six continuous boards and zero recorder drops. All six stillness checks failed as expected for continuously moving sine inputs, and all six return angles were null. Tests also cover known orientation changes, quaternion sign flips, short recordings, cross-phase outages, brief faults, missing extensions, duplicate sequences, restarts and recorder drops.
 
 Final debug and release runs passed 65 tests each. Windows Application Control (4551) blocked the bridge library, wire and server harnesses in both profiles. Formatting and strict release Clippy passed. No physical motion was recorded or analyzed.
+
+## Adaptive stabilization experiments
+
+The first backtracking-only trial still moved the clean ankle during touchdown (0.068 mm planted RMS versus 0.045 raw and 0.090 with the old preview). Adding settling time and vertical taper removed all corrections in the clean and drift-only lift runs. In the noise run, raw → original preview → adaptive planted RMS was 1.532 → 1.240 → 1.287 mm, and lifted RMS was 4.272 → 4.284 → 4.275 mm. With both disturbances, adaptive planted and lifted RMS were 2.588 and 6.752 mm. The four extra noise sequences also improved planted RMS by more than 8% with less than 0.01 mm increase in lifted RMS.
+
+In the separate [floor motion checks](solver.md#adaptive-preview), the original preview added 0.862 mm RMS on a slow slide and 1.224 mm on a clean shuffle. The adaptive version added zero on both, zero on the low step, and under 0.003 mm peak on the toe pivot. Noisy shuffle RMS was 1.500 mm raw, 1.221 mm with the original preview and 1.217 mm adaptive. All are synthetic. The earlier preview remains available for comparison. Neither alters published poses.
+
+59 tests passed per profile. Windows Application Control blocked bridge library, wire and server tests in both profiles and the release CLI harness. All eight debug CLI tests failed launching the application (4551). Formatting and strict release Clippy passed.
