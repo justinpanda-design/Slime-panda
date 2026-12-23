@@ -24,6 +24,14 @@ The first peer drops right foot updates until activation at 810 ms, including th
 
 `positions` counts decoded position messages including those ignored before activation. `coalesced_poses` counts replacements of pending updates; `blocked_ticks` counts polls refused by the output sink. `busy_retries` counts BUSY messages received while already invalid. No activation acknowledgement is available. These are diagnostic counters for the mock.
 
+### Private pipe check
+
+`bridge-check --pipes` creates two anonymous OS pipes per session. A worker runs the solver while the mock driver steps through the same schedule as the in-memory check. Each direction has a 4 KiB limit per tick. A synchronous channel conveys byte counts separately so silent ticks still advance virtual time. The worker reads each batch and feeds it to the decoder in seven-byte chunks. `input_bytes` and `output_bytes` count protocol bytes from the solver's perspective, including orderly shutdown messages. The pipe and in-memory reports must agree on every field except `pipes`.
+
+The fixture uses blocking reads and writes. `--stress` injects write refusals before the pipe transfer. EOF comes from closing a real pipe handle. Timing includes thread creation, synchronization and teardown. This fixture cannot establish named-pipe compatibility, real driver activation behavior or a production latency bound.
+
+Publication checks the age of the headset observation used in the solve even when a newer observation has arrived. A refused initial BUSY remains pending until accepted or replaced by fresh motion. Initial invalidations have priority; subsequent retries rotate with motion. Negotiation timeout discards cached identities and samples.
+
 ### Independent wire fixtures
 
 `tools/BridgeReference.java` generates five framed examples using the generated classes of the [same JAR as the parser comparison](server.md#offline-reference-benchmark). Only generated message classes are used. The Java runtime emitted a deprecation warning for protobuf's `sun.misc.Unsafe` use. With `$jdk` and `$jar` from that guide:

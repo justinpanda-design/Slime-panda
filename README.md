@@ -29,9 +29,12 @@ The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom
 .\target\release\SlimePanda.exe bridge-check
 .\target\release\SlimePanda.exe bridge-check --runs 100
 .\target\release\SlimePanda.exe bridge-check --stress --runs 100
+.\target\release\SlimePanda.exe bridge-check --pipes --stress
 ```
 
 The first command checks two simulated driver sessions with the Rust solver. The second also times the complete scenario. `--stress` adds blocked writes, delayed activation, split input and abrupt disconnection. These commands run locally without opening SteamVR, creating devices or reading personal tracking data. See the [scenario and its limits](docs/steamvr.md#offline-check).
+
+`--pipes` exchanges the same synthetic messages with a worker thread over private anonymous OS pipes. Write stalls are simulated. No network listener or SteamVR pipe is opened.
 
 ## Real-time server
 

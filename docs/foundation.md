@@ -54,3 +54,11 @@ See [transport stress](steamvr.md#transport-stress-scenario) for the writer poli
 Stress observed 22 messages ignored before activation, a 10 ms simulated valid origin, 12 invalidations, one abrupt EOF and three orderly device disconnects. No hardware or OS pipe latency is measured. The final revision adds incremental decoding, a partial-message timeout and a 70 ms delayed controller tail. Compilation, formatting and strict release Clippy passed. Windows Application Control (4551) blocked both final executables and five test targets in each profile. Only the protocol test ran and passed in each final suite. No protections were changed. The intermediate numbers do not validate the final reader.
 
 **Next gate:** run both workspace suites and `bridge-check` with and without `--stress --runs 100` in an approved build environment. Verify the split-input timestamp, starvation, partial write, timeout, disconnect and reconnect cases before moving to a private OS transport. No live driver registration.
+
+## Phase 4 checkpoint: anonymous pipes and recovery
+
+On December 23, 2026, the Windows release run passed 45 application tests and one protocol test. A targeted rerun confirmed all 14 application bridge tests passed. The [pipe fixture](steamvr.md#private-pipe-check) matched in-memory reports in both scenarios, including the delayed controller timestamp check. Separate regressions covered truncated pipe input, headset age at publication, blocked invalidations, retry fairness and negotiation reset.
+
+Formatting and strict release Clippy passed. Application Control (4551) prevented the bridge library, wire, CLI and server test targets from starting in release. Debug also blocked the application tests; only the protocol test passed there. The standalone executables were blocked, so the CLI flags, codec short-write test and 100-run pipe timings remain unverified in this revision. No policy changes were made.
+
+Next: complete those checks in an approved environment. Keep live registration gated on explicit approval and a plan for stale poses after activation or abrupt disconnection.

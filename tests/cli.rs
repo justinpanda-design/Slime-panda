@@ -27,7 +27,7 @@ fn offline_driver_round_trip() {
 #[test]
 fn bridge_under_backpressure() {
     let out = cli()
-        .args(["bridge-check", "--stress", "--runs", "2"])
+        .args(["bridge-check", "--pipes", "--stress", "--runs", "2"])
         .output()
         .unwrap();
     assert!(
@@ -38,6 +38,10 @@ fn bridge_under_backpressure() {
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(r["sessions"], 2);
     assert_eq!(r["registrations"], 6);
+    assert_eq!(r["pipes"], true);
+    assert!(r["input_bytes"].as_u64().unwrap() > 0);
+    assert!(r["output_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(r["scenario_timing"]["runs"], 2);
     assert_eq!(r["blocked_ticks"], 78);
     assert_eq!(r["coalesced_poses"], 42);
     assert_eq!(r["positions"], 234);

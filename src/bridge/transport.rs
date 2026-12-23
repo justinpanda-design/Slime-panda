@@ -12,6 +12,7 @@ const N: usize = OUTPUTS.len();
 struct Slot {
     registered: bool,
     dirty: bool,
+    invalid: bool,
     last: Option<Q>,
     busy_at: Option<u64>,
 }
@@ -52,6 +53,7 @@ impl Writer {
         for (slot, pose) in self.slots.iter_mut().zip(current) {
             if pose.is_none() {
                 slot.dirty = false;
+                slot.invalid = slot.registered;
             } else if batch {
                 if slot.dirty {
                     self.replaced = self.replaced.saturating_add(1);
@@ -59,16 +61,19 @@ impl Writer {
                 slot.dirty = true;
             }
         }
-        // Service invalidations before motion. Resume at the first refused
-        // role so a transport accepting one message per poll cannot starve a foot.
+        // First invalidations have priority. Retries share the same rotating
+        // budget as motion so a slow peer can still receive valid trackers.
         let start = self.cursor;
-        for invalidate in [true, false] {
+        for priority in [true, false] {
             for offset in 0..N {
                 let i = (start + offset) % N;
-                if current[i].is_none() != invalidate {
+                let slot = &mut self.slots[i];
+                // Keep a refused BUSY pending until it succeeds or a fresh
+                // input batch supplies a replacement position.
+                let invalidate = slot.invalid && !slot.dirty;
+                if (invalidate && slot.busy_at.is_none()) != priority {
                     continue;
                 }
-                let slot = &mut self.slots[i];
                 let id = i as i32 + 1;
                 let mut submit = |event| -> io::Result<bool> {
                     let written = try_send(out, event)?;
@@ -81,7 +86,7 @@ impl Writer {
                     }
                     Ok(written)
                 };
-                if let Some(mut pose) = current[i] {
+                if let Some(mut pose) = current[i].filter(|_| !invalidate) {
                     if !slot.dirty {
                         continue;
                     }
@@ -105,6 +110,7 @@ impl Writer {
                         return Ok(());
                     }
                     slot.last = Some(pose.rotation);
+                    slot.invalid = false;
                     slot.busy_at = None;
                     slot.dirty = false;
                 } else if slot.registered
@@ -199,6 +205,50 @@ mod tests {
         }
         assert_eq!(adds, [1; N]);
         assert_eq!(sent, [9; N]);
+    }
+
+    #[test]
+    fn refused_busy_survives_recovery_without_a_new_head_sample() {
+        let mut writer = Writer::default();
+        writer.pump(0, sample(0.), true, &mut Vec::new()).unwrap();
+        let mut lost = sample(0.);
+        lost[1] = None;
+        writer
+            .pump(
+                2000,
+                lost,
+                false,
+                &mut MockWriter {
+                    data: &mut Vec::new(),
+                    blocked: true,
+                },
+            )
+            .unwrap();
+        let mut sink = One::default();
+        writer.pump(4000, sample(1.), false, &mut sink).unwrap();
+        assert_eq!(sink.take(), Event::Status(Status { id: 2, state: BUSY }));
+    }
+
+    #[test]
+    fn retries_share_budget_with_motion() {
+        let mut writer = Writer::default();
+        writer.pump(0, sample(0.), true, &mut Vec::new()).unwrap();
+        let mut sink = One::default();
+        let mut sent = [0; N];
+        for tick in 1..=30 {
+            let mut current = sample(tick as f64);
+            current[0] = None;
+            writer
+                .pump(tick * RETRY_US, current, true, &mut sink)
+                .unwrap();
+            let id = match sink.take() {
+                Event::Status(s) => s.id,
+                Event::Position(p) => p.id,
+                _ => panic!("unexpected registration"),
+            };
+            sent[id as usize - 1] += 1;
+        }
+        assert_eq!(sent, [10; N]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use glam::{DQuat as Q, DVec3 as V};
 use panda_bridge::{Device, Event, Position, Status, VERSION, Version, receive, send};
 use serde::Serialize;
 use std::io::Write;
+mod pipes;
 mod transport;
 use transport::Writer;
 
@@ -59,6 +60,12 @@ impl Input {
         let (at, pose) = self.latest?;
         (self.ok && now.checked_sub(at)? < EXPIRY).then_some(pose)
     }
+}
+
+struct Solved {
+    frame: Frame,
+    // The observation used by this solve, independent of later driver input.
+    head_at: Option<u64>,
 }
 
 #[derive(Default)]
@@ -170,13 +177,13 @@ impl Session {
         Ok(())
     }
 
-    fn step(&mut self, us: u64, boards: &[Snapshot], solver: &mut Solver) -> Result<Frame> {
+    fn step(&mut self, us: u64, boards: &[Snapshot], solver: &mut Solver) -> Result<Solved> {
         self.check_partial(us)?;
         let start = *self.first_tick.get_or_insert(us);
-        ensure!(
-            self.negotiated || us.saturating_sub(start) < 1_000_000,
-            "driver version announcement timed out"
-        );
+        if !self.negotiated && us.saturating_sub(start) >= 1_000_000 {
+            *self = Self::default();
+            anyhow::bail!("driver version announcement timed out");
+        }
         let head = self.inputs[0].fresh(us).filter(|_| self.negotiated);
         let mut anchors = Anchors::default();
         if let Some(head) = head {
@@ -200,11 +207,19 @@ impl Session {
                 self.started = false;
             }
         }
-        Ok(frame)
+        Ok(Solved {
+            frame,
+            head_at: self.inputs[0].latest.map(|(at, _)| at),
+        })
     }
 
-    fn candidate(&self, now: u64, frame: &Frame, index: usize) -> Option<Pose> {
-        if !self.negotiated || !frame.anchored || now.checked_sub(frame.us)? >= EXPIRY {
+    fn candidate(&self, now: u64, solved: &Solved, index: usize) -> Option<Pose> {
+        let frame = &solved.frame;
+        if !self.negotiated
+            || !frame.anchored
+            || now.checked_sub(frame.us)? >= EXPIRY
+            || now.checked_sub(solved.head_at?)? >= EXPIRY
+        {
             return None;
         }
         self.inputs[0].fresh(now)?;
@@ -245,7 +260,7 @@ impl Session {
     fn publish(
         &mut self,
         now: u64,
-        frame: &Frame,
+        frame: &Solved,
         new_batch: bool,
         out: &mut impl Write,
     ) -> Result<()> {
@@ -265,6 +280,9 @@ impl Session {
 
 #[derive(Default, Serialize, PartialEq)]
 pub struct Report {
+    pipes: bool,
+    input_bytes: u64,
+    output_bytes: u64,
     stress: bool,
     blocked_ticks: u32,
     coalesced_poses: u32,
@@ -475,18 +493,93 @@ impl Write for MockWriter<'_> {
     }
 }
 
+struct Engine {
+    session: Session,
+    solver: Solver,
+    boards: [Board; 8],
+    snapshots: Vec<Snapshot>,
+    stress: bool,
+    start: u64,
+}
+
+impl Engine {
+    fn tick(&mut self, ms: u64, input: &[u8], fragment: usize, output: &mut Vec<u8>) -> Result<()> {
+        let us = self.start + ms * 1000;
+        let mut batch = false;
+        for chunk in input.chunks(fragment) {
+            batch |= self.session.input(us, chunk)?;
+        }
+        if self.stress && ms == 1060 {
+            ensure!(
+                !batch
+                    && self.session.inputs[2]
+                        .latest
+                        .is_some_and(|(at, _)| at == us - 70_000),
+                "delayed controller tail refreshed the sample or triggered publication"
+            );
+        }
+        mock_boards(us, &mut self.boards, &mut self.snapshots);
+        let solve = self.session.step(us, &self.snapshots, &mut self.solver)?;
+        let valid = ms >= 520 && !(800..900).contains(&ms) && !(1090..1120).contains(&ms);
+        if valid {
+            ensure!(
+                solve.frame.hand_ik == [!(690..750).contains(&ms), true],
+                "incorrect hand validity at {ms} ms"
+            );
+        }
+        let blocked = self.stress && ((520..550).contains(&ms) || (580..628).contains(&ms));
+        output.clear();
+        self.session.publish(
+            us,
+            &solve,
+            batch,
+            &mut MockWriter {
+                data: output,
+                blocked,
+            },
+        )
+    }
+    fn finish(&mut self, abrupt: bool, output: &mut Vec<u8>) -> Result<(u32, u32)> {
+        let stats = (
+            self.session.writer.blocked_ticks,
+            self.session.writer.replaced,
+        );
+        output.clear();
+        if abrupt {
+            ensure!(
+                self.session.input(self.start + 1_200_000, &[]).is_err()
+                    && !self.session.negotiated
+                    && self.session.alignment.is_none(),
+                "EOF retained session state"
+            );
+        } else {
+            self.session.close(output)?;
+        }
+        Ok(stats)
+    }
+}
+
+const END_MS: u64 = 1200;
+fn ticks() -> impl Iterator<Item = u64> {
+    (0..END_MS).step_by((TICK / 1000) as usize)
+}
+
 /// Deterministic byte-stream integration exercise; never opens a runtime endpoint.
-pub fn check(stress: bool) -> Result<Report> {
+pub fn check(stress: bool, pipes: bool) -> Result<Report> {
     let mut report = Report {
+        pipes,
         protocol: VERSION,
         stress,
         ..Default::default()
     };
-    let mut session = Session::default();
-    let mut solver = Solver::build(&Config::default(), &synthetic_roles(8), true)?;
-    let mut boards: [Board; 8] = std::array::from_fn(|_| Board::default());
-    let mut snapshots = Vec::with_capacity(8);
-    let mut data = Vec::with_capacity(1024);
+    let mut engine = Engine {
+        session: Session::default(),
+        solver: Solver::build(&Config::default(), &synthetic_roles(8), true)?,
+        boards: std::array::from_fn(|_| Board::default()),
+        snapshots: Vec::with_capacity(8),
+        stress,
+        start: 0,
+    };
     for yaw in [std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2] {
         let heading = Q::from_rotation_y(yaw);
         let delayed = stress && report.sessions == 0;
@@ -494,9 +587,56 @@ pub fn check(stress: bool) -> Result<Report> {
             unactivated_foot: delayed,
             ..Peer::default()
         };
+        let mut reply = Vec::with_capacity(1024);
+        let (blocked, replaced) = if pipes {
+            pipes::run(&mut engine, delayed, &mut reply, |exchange| {
+                peer.exercise(stress, delayed, heading, &mut report, exchange)
+            })?
+        } else {
+            peer.exercise(
+                stress,
+                delayed,
+                heading,
+                &mut report,
+                &mut |ms, input, output| engine.tick(ms, input, 4096, output),
+            )?;
+            engine.finish(delayed, &mut reply)?
+        };
+        report.blocked_ticks += blocked;
+        report.coalesced_poses += replaced;
+        report.output_bytes += reply.len() as u64;
+        if delayed {
+            ensure!(reply.is_empty(), "unexpected output after EOF");
+            report.abrupt_disconnects += 1;
+        } else {
+            peer.inspect(&reply, heading, &mut report)?;
+            ensure!(peer.added == [false; 3], "incomplete disconnect");
+        }
+        engine.start += END_MS * 1000;
+        report.sessions += 1;
+    }
+    ensure!(
+        report.max_position_error_m < 0.0001 && report.max_orientation_error_deg < 0.01,
+        "neutral pose mismatch"
+    );
+    Ok(report)
+}
+
+type Exchange<'a> = dyn FnMut(u64, &[u8], &mut Vec<u8>) -> Result<()> + 'a;
+
+impl Peer {
+    fn exercise(
+        &mut self,
+        stress: bool,
+        delayed: bool,
+        heading: Q,
+        report: &mut Report,
+        exchange: &mut Exchange<'_>,
+    ) -> Result<()> {
+        let mut data = Vec::with_capacity(1024);
+        let mut reply = Vec::with_capacity(1024);
         let mut tail = None;
-        for ms in (0u64..1200).step_by((TICK / 1000) as usize) {
-            let us = u64::from(report.sessions) * 1_200_000 + ms * 1000;
+        for ms in ticks() {
             data.clear();
             // Tag otherwise identical poses with a changing horizontal position.
             // At 628 ms the writer must send only the 620 ms sample.
@@ -511,86 +651,39 @@ pub fn check(stress: bool) -> Result<Report> {
             } else if stress && ms == 1060 {
                 data.push(tail.take().unwrap());
             }
-            let batch = !data.is_empty() && session.input(us, &data)?;
-            if stress && ms == 1060 {
-                ensure!(
-                    !batch
-                        && session.inputs[2]
-                            .latest
-                            .is_some_and(|(at, _)| at == us - 70_000),
-                    "delayed controller tail refreshed the sample or triggered publication"
-                );
+            if ms.is_multiple_of(10) && !(1000..1120).contains(&ms) {
+                self.expected_shift = shift;
             }
-            if batch {
-                peer.expected_shift = shift;
-            }
-            mock_boards(us, &mut boards, &mut snapshots);
-            let frame = session.step(us, &snapshots, &mut solver)?;
-            data.clear();
-            let blocked = stress && ((520..550).contains(&ms) || (580..628).contains(&ms));
-            session.publish(
-                us,
-                &frame,
-                batch,
-                &mut MockWriter {
-                    data: &mut data,
-                    blocked,
-                },
-            )?;
+            exchange(ms, &data, &mut reply)?;
+            report.input_bytes += data.len() as u64;
+            report.output_bytes += reply.len() as u64;
             if delayed && ms == 810 {
                 // Model the driver's valid origin on activation, after it
                 // discarded both initial motion and the first BUSY message.
-                peer.unactivated_foot = false;
-                peer.valid[2] = true;
+                self.unactivated_foot = false;
+                self.valid[2] = true;
             }
-            peer.inspect(&data, heading, &mut report)?;
+            self.inspect(&reply, heading, report)?;
             let registered = ms >= if stress { 550 } else { 520 };
             let valid = registered && !(800..900).contains(&ms) && !(1090..1120).contains(&ms);
             let mut expected = [valid; 3];
             if delayed && ms < 820 {
                 expected[2] = ms >= 810;
-                if peer.valid[2] {
+                if self.valid[2] {
                     report.origin_exposure_ms += TICK / 1000;
                 }
             }
             ensure!(
-                peer.valid == expected,
+                self.valid == expected,
                 "incorrect output validity at {ms} ms"
             );
             ensure!(
-                peer.added == [registered; 3],
+                self.added == [registered; 3],
                 "premature or missing registration at {ms} ms"
             );
-            if valid {
-                ensure!(
-                    frame.hand_ik == [!(690..750).contains(&ms), true],
-                    "incorrect hand validity at {ms} ms"
-                );
-            }
         }
-        report.blocked_ticks += session.writer.blocked_ticks;
-        report.coalesced_poses += session.writer.replaced;
-        if delayed {
-            ensure!(
-                session.input(1_200_000, &[]).is_err()
-                    && !session.negotiated
-                    && session.alignment.is_none(),
-                "EOF retained session state"
-            );
-            report.abrupt_disconnects += 1;
-        } else {
-            data.clear();
-            session.close(&mut data)?;
-            peer.inspect(&data, heading, &mut report)?;
-            ensure!(peer.added == [false; 3], "incomplete disconnect");
-        }
-        report.sessions += 1;
+        Ok(())
     }
-    ensure!(
-        report.max_position_error_m < 0.0001 && report.max_orientation_error_deg < 0.01,
-        "neutral pose mismatch"
-    );
-    Ok(report)
 }
 
 #[cfg(test)]
@@ -600,9 +693,21 @@ mod tests {
     fn missing_version_times_out_without_registering() {
         let mut session = Session::default();
         let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true).unwrap();
+        let mut data = Vec::new();
+        mock_input(0, Q::IDENTITY, 0., &mut data).unwrap();
+        session.input(100, &data).unwrap();
+        assert!(session.inputs[0].ok);
         session.step(100, &[], &mut solver).unwrap();
         assert!(session.step(1_000_100, &[], &mut solver).is_err());
         assert!(!session.writer.has_devices());
+        assert!(
+            session
+                .inputs
+                .iter()
+                .all(|input| input.id.is_none() && input.latest.is_none())
+        );
+        assert!(session.first_tick.is_none());
+        session.step(1_000_101, &[], &mut solver).unwrap();
     }
 
     #[test]
@@ -630,7 +735,16 @@ mod tests {
             if ms == 530 {
                 assert_eq!(peer.valid, [true, false, false]);
                 let head = position(0, Pose::new(V::Y, Q::IDENTITY).unwrap(), Some(FULL));
+                // Solve with a still-valid 90 ms old HMD observation and
+                // fresh IMUs. A newer HMD packet cannot renew this frame.
+                let at = us + 90_000;
+                for t in (us + 10_000..=at).step_by(10_000) {
+                    mock_boards(t, &mut boards, &mut snapshots);
+                }
+                let old = session.step(at, &snapshots, &mut solver).unwrap();
+                assert!(session.candidate(at, &old, 0).is_some());
                 session.ingest(us + EXPIRY, Event::Position(head)).unwrap();
+                assert!(session.candidate(us + EXPIRY, &old, 0).is_none());
                 bytes.clear();
                 session
                     .publish(us + EXPIRY, &frame, true, &mut bytes)
