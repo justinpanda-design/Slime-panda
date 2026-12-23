@@ -22,7 +22,34 @@ Start trackers after `serve`. Confirm board IDs by turning on one board at a tim
 
 The third command clears the second assignment. Labels are user-supplied, unique, and separate from official SlimeVR settings. Use `--state <directory>` on both commands for a separate registry. `devices.json` stores up to 64 MACs in board-number order plus sensor roles. Slots persist across restart and IP or port changes. Back up the file before manual changes. The server locks its registry, rejects invalid JSON and updates by renaming a temporary file. Choose a fresh directory for an isolated test. Avoid sharing the registry. The first discovery of each MAC queues a save; wait for the dashboard before stopping.
 
-Omit `--seconds` to run until interrupted. Ctrl+C can terminate buffered writes; use a finite duration with `--capture`. The recording path must be new. `--bind 127.0.0.1:0` confines testing to this PC and chooses an unused port. `--publish 6970` optionally sends one JSON `Snapshot` per board with sensors per tick to `127.0.0.1:6970`. This includes `board`, monotonic `us`, `online`, battery, signal, RTT, stats and `poses`. A pose carries sensor ID, status, age, confidence, estimated rate, jitter and XYZW in device coordinates. Only `live` has a non-null orientation. Consumers must also expire old snapshots if the stream stops. Dashboard `--json` contains the `roles` lookup under keys such as `1:0`. Pose output is local UDP, best effort, with no SteamVR bridge.
+Omit `--seconds` to run until interrupted. On Windows, Ctrl+C or Ctrl+Break requests an orderly `serve` shutdown. Elsewhere use `--seconds` for an orderly stop. The recording path must be new. `--bind 127.0.0.1:0` confines testing to this PC and chooses an unused port. `--publish 6970` optionally sends one JSON `Snapshot` per board with sensors per tick to `127.0.0.1:6970`. This includes `board`, monotonic `us`, `online`, battery, signal, RTT, stats and `poses`. A pose carries sensor ID, status, age, confidence, estimated rate, jitter and XYZW in device coordinates. Only `live` has a non-null orientation. Consumers must also expire old snapshots if the stream stops. Dashboard `--json` contains the `roles` lookup under keys such as `1:0`. Pose output is local UDP, best effort, with no SteamVR bridge.
+
+## Shutdown and optional tick profiling
+
+The Windows console callback only sets a flag. At the next tick the server requests receiver shutdown. The receiver closes its queues on exit; healthy writers drain accepted updates and the recorder flushes `END <dropped_records>`. Wait for process exit before reading files. The last dashboard is best effort and can predate the final packet. The server joins all four workers and reports failures together. A disconnected capture queue stops the session; a full queue still drops only that record.
+
+The receive socket uses 25 ms read and write timeouts. Disk, dashboard output and other outstanding work can delay exit indefinitely. Closing the console, forced termination, process crashes and storage failures can still leave incomplete files. The callback applies only to `serve`; `record` is unchanged.
+
+`serve --profile` adds per-report timing to the dashboard. With `--json` the optional `server.profile` object contains:
+
+- `ticks`: ticks executed in this interval, including a possible short final interval.
+- `delay_p99_us`: nearest-rank p99 of elapsed time past the scheduled deadline at state-lock acquisition. `skipped` sums whole 2 ms deadlines missed at that point.
+- `work_p99_ns`, `work_max_ns`: elapsed time from before acquiring the lock through snapshot generation, optional model update and pose publication. This includes lock contention and scheduling interruptions. It excludes deliberate sleep, report formatting, percentile calculation and background work.
+
+### Offline verification
+
+```powershell
+.\dev.cmd test --offline --locked --bin SlimePanda server::
+.\dev.cmd test --offline --locked --bin SlimePanda server::tests::profile_overhead -- --ignored --exact --nocapture
+```
+
+The benchmark alternates profiling off/on order for three warm-up pairs and 21 measured pairs. Each batch runs 5,000 virtual ticks, ingests one decoded synthetic rotation into six boards every fifth tick, and snapshots all boards every tick. Profiling includes clock reads, sample storage and ten percentile reports. There is no sleep, socket, registry, file I/O, solver or dashboard rendering in the timed batch. Wall-clock timings vary with host load; these measurements cannot predict live throughput.
+
+Windows debug run, December 23, 2026: median **4.8794 ms off**, **5.4608 ms on** per batch, a difference of **116.3 ns/tick** (11.9% of this synthetic workload). All six focused tests passed, including queue saturation, ordered drain and footer, flush failure, worker panic, synthetic console events and profile reporting. Console events were passed directly to the callback. OS event delivery, handler registration, live shutdown latency and physical storage were untested.
+
+The release build measured **0.4981 ms off** and **0.7226 ms on** per
+5,000 ticks, a median difference of **44.9 ns/tick**. Repeat the command
+above with `--release` before `--bin`. Profiling remains opt-in.
 
 ## Implementation and thresholds
 

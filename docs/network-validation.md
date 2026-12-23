@@ -54,7 +54,7 @@ outside that model.
 
 ## Causal rotation lead (offline only)
 
-Each trial runs four independent solver sessions with identical headset
+Each trial runs five independent solver sessions with identical headset
 and board arrivals. The baseline already filters rotations and predicts
 from receipt age. The competitor advances each board rotation before
 the same filter. It estimates angular velocity from the shortest rotation
@@ -67,7 +67,7 @@ and a constant transit delay can produce no jitter at all.
 
 Only rotation, host receipt time, confidence and jitter enter the
 estimator. Source times, schedule parameters, reference motion and
-reversal timing stay in the simulator. All four paths must agree on ankle
+reversal timing stay in the simulator. All five paths must agree on ankle
 availability and withhold inferred foot orientations. `lead_rms_mm` and
 `lead_peak_mm` use all the same available ankles as the baseline, including
 those excluded by the strict preview.
@@ -227,6 +227,78 @@ turn peak rose from 60.379 to 63.002 mm; combined sharp turn peak rose
 from 68.807 to 71.355 mm. A held prediction can keep pointing the
 wrong way while the next observation is in transit. These synthetic
 results do not justify changing live prediction or freshness limits.
+
+## Hold during shared silence (offline only)
+
+The fifth session blends baseline and held confidence using the youngest
+host receipt age across all six boards. The held fraction is zero through
+30 ms of simultaneous silence (three nominal transmission intervals),
+then rises linearly to one at 50 ms. A fresh receipt on any board or a
+missing age returns the whole group to baseline immediately. The original
+hold still clears each invalid weight, so the blend cannot revive an
+expired pose. The gate sees no source clocks, loss settings or motion
+labels.
+
+`shared_rms_mm` and `shared_peak_mm` cover the same available ankles as
+the other paths overall and in `reversal`. `outage` and `after_outage`
+also report `shared_peak_mm`. The per-tick eligibility checks include
+both sides throughout recovery, even beyond the 100 ms post-gap window.
+
+### Release comparisons
+
+`network-check --cycles 60 --seed 20261223` produced these errors in mm
+on the same sample counts as the preceding 60-cycle hold table. Entries
+are **baseline / held / shared**.
+
+| Schedule | Full RMS | Full peak | Turn peak |
+|---|---:|---:|---:|
+| Blackout alone | 7.25 / 6.02 / 6.05 | 105.06 / 80.98 / 80.98 | 2.06 / 2.06 / 2.06 |
+| Combined 30% | 13.94 / 13.53 / 13.76 | 140.40 / 131.38 / 131.38 | 7.95 / 7.71 / 7.95 |
+| Sharp, delay | 9.84 / 9.76 / 9.84 | 68.19 / 69.60 / 68.19 | 68.19 / 69.60 / 68.19 |
+| Sharp, 30% loss | 4.41 / 4.19 / 4.41 | 87.06 / 77.58 / 87.06 | 67.45 / 69.38 / 67.45 |
+| Sharp, combined 30% | 14.62 / 14.21 / 14.44 | 140.40 / 131.38 / 131.38 | 102.75 / 116.04 / 102.75 |
+
+All blackout profiles retained the original hold's outage peak improvement.
+Sharp combined turn RMS returned to 30.80 mm from 30.93 mm. Recovery
+remained 10 ms for blackout alone and at worst 106 ms for combined 30%;
+post-gap peaks matched baseline at 5.13 and 16.95 mm respectively.
+
+**Regressions versus held:** shared silence gave up the isolated loss and
+delay RMS gains and some of the combined RMS gain. With sharp loss alone,
+full peak rose by 9.48 mm, even as turn peak improved. In five-cycle
+repeats on seeds 7, 42, 77, 2026, 65535 and 4294967295, sharp combined
+outage peaks matched held and turn peaks matched baseline. That lost
+small turn improvements on 7 and 2026, avoided regressions on 42, 77 and
+65535, and tied both paths on 4294967295.
+
+Ten-cycle runs on seeds 12345 and 987654 also matched the held sharp
+combined outage peaks (121.94 and 113.23 mm) and baseline turn peaks
+(64.46 and 87.40 mm). Seed 12345 gave up a 0.91 mm held turn improvement.
+Worst recovery took 108 and 118 ms respectively. On both seeds all 13
+profiles matched baseline turn RMS, turn peak and post-gap peak.
+
+The shared gap in this matrix occurs during a crouch, well before the turn.
+
+### Blackout across a direction change
+
+`.\dev.cmd test --release --locked --bin SlimePanda blackout_across_direction_change -- --nocapture`
+moves the 300 ms blackout across the 5,800 ms reversal, with no other
+loss or delay. Two cycles alternate legs. The table covers available
+moving ankles in the first 100 ms following the reversal. Both hold
+variants had the same peak to two decimal places.
+
+| Gap start (ms) | Available / 100 | Baseline peak (mm) | Hold peak (mm) |
+|---:|---:|---:|---:|
+| 5740 | 30 | 73.46 | 58.59 |
+| 5770 | 60 | 30.85 | 42.72 |
+| 5800 | 90 | 89.20 | 111.55 |
+| 5810 | 100 | 112.08 | 134.36 |
+| 5840 | 100 | 78.71 | 75.74 |
+
+Both legs recovered 10 ms after each gap. Comparisons are paired within
+each row; earlier starts hide more of the reversal. Silence alone cannot
+identify the change in direction. Three peak regressions keep the shared
+hold offline. Partial outages and actual sensor timing remain open.
 
 ## Longer run and repeatability
 

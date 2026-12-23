@@ -238,15 +238,32 @@ passed again in debug and the release workspace repeated the same counts.
 Application Control (4551) blocked the bridge library, wire and server
 targets in both profiles. Strict release Clippy and formatting passed.
 
-Remaining work, in order of dependency:
+## Synchronized sessions and runtime diagnostics
 
-1. **Replay completeness.** SVN2 omits anchor observations, reset events,
-   roles, dimensions and algorithm configuration. Define a versioned,
-   privacy-preserving event order and test equivalent output with a mock
-   bridge before using captures to compare head-anchored tracking. Keep
-   old formats readable. Exact percentiles still use per-interval storage.
-2. **Pipeline coverage.** Extend the wire fixture to staggered sampling,
-   suppressed stationary updates and mock driver publication. Compare
+[SVN3](sessions.md) now covers staggered synthetic board arrivals, timed
+head and controller observations, calibration resets and mock publication.
+The fixture checks driver eligibility for both six and eight boards. The
+live recorder still uses SVN2. Exact replay percentiles continue to use
+per-interval storage.
+
+The [profile and shutdown tests](server.md#shutdown-and-optional-tick-profiling)
+cover tick accounting, worker failures, queue draining and flush errors.
+[Motion Lab](motion-lab.md) shows per-role confidence and recovery.
+The [desktop design](design.md#desktop-architecture-proposed) describes
+the boundary between a future shell and the server. The [turn experiment](network-validation.md#blackout-across-a-direction-change)
+found three peak regressions in five gap timings; keep prediction unchanged.
+
+The extended release workspace run passed 130 application, 13 CLI, three
+wire, three server and one protocol test. Windows Application Control
+blocked the bridge library test executable (4551). Formatting, strict
+release Clippy and the release build passed.
+
+Remaining work:
+
+1. **Replay completeness.** Define explicit consent and retention controls
+   before adding any physical capture of anchors or dimensions.
+2. **Pipeline coverage.** Extend the wire fixture to suppressed stationary
+   updates and independently phased partial outages. Compare
    against separate arrival and sample clocks. Keep storm recovery and
    sharp reversals as promotion gates for prediction changes.
 3. **Runtime isolation.** Profile the publisher with synthetic recording,

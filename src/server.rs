@@ -5,6 +5,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+mod profile;
+mod shutdown;
+#[cfg(test)]
+mod tests;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{self, IsTerminal},
@@ -37,6 +41,9 @@ pub struct Options {
     /// Print one JSON dashboard snapshot per second
     #[arg(long)]
     json: bool,
+    /// Include tick work, scheduling delay and skipped ticks in each report
+    #[arg(long)]
+    profile: bool,
     /// Optional SVN2 recording, written on a separate worker
     #[arg(long)]
     capture: Option<PathBuf>,
@@ -82,11 +89,16 @@ impl Receiver<'_> {
         let mut last_poll = 0;
         self.socket
             .set_read_timeout(Some(Duration::from_millis(25)))?;
+        self.socket
+            .set_write_timeout(Some(Duration::from_millis(25)))?;
         while !self.stop.load(Ordering::Relaxed) {
             let now = self.start.elapsed().as_micros() as u64;
             if now - last_poll >= 500_000 {
                 last_poll = now;
                 for (&addr, peer) in &mut peers {
+                    if self.stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
                     let last = self.shared.lock().unwrap().boards[&peer.id]
                         .last_us
                         .unwrap_or(0);
@@ -175,18 +187,31 @@ impl Receiver<'_> {
                     state.ingress_us.push(received.elapsed().as_micros() as u64);
                 }
             }
-            if let Some(tx) = &self.record
-                && tx.try_send(packet).is_err()
-            {
-                self.shared.lock().unwrap().dropped_records += 1;
+            if let Some(tx) = &self.record {
+                enqueue(tx, packet, self.shared)?;
             }
         }
         Ok(())
     }
 }
 
+fn enqueue(
+    tx: &mpsc::SyncSender<protocol::Packet>,
+    packet: protocol::Packet,
+    shared: &Mutex<Shared>,
+) -> Result<()> {
+    match tx.try_send(packet) {
+        Ok(()) => (),
+        Err(mpsc::TrySendError::Full(_)) => shared.lock().unwrap().dropped_records += 1,
+        Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("recording worker disconnected"),
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 struct Dashboard {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<profile::Report>,
     elapsed_us: u64,
     tick_hz: f64,
     ingress_p99_us: Option<u64>,
@@ -215,6 +240,12 @@ fn display(d: Dashboard, roles: &BTreeMap<String, String>, json: bool) {
     );
     if d.boards.is_empty() {
         println!("Waiting for tracker handshakes...");
+    }
+    if let Some(p) = d.profile {
+        println!(
+            "Ticks {} | work p99 {} ns, max {} ns | start delay p99 {} us | skipped {}",
+            p.ticks, p.work_p99_ns, p.work_max_ns, p.delay_p99_us, p.skipped
+        );
     }
     for b in &d.boards {
         let s = &b.stats;
@@ -249,6 +280,7 @@ fn display(d: Dashboard, roles: &BTreeMap<String, String>, json: bool) {
 }
 
 pub fn run(opts: Options) -> Result<()> {
+    let interrupt = shutdown::Interrupt::install()?;
     let socket = UdpSocket::bind(opts.bind)
         .context("UDP bind failed; check the official server is closed")?;
     let (store, registry) = Store::open(opts.state)?;
@@ -276,8 +308,9 @@ pub fn run(opts: Options) -> Result<()> {
     let stop = AtomicBool::new(false);
     let start = Instant::now();
     eprintln!(
-        "Slime Panda listening on {}. Ctrl+C to stop.",
-        socket.local_addr()?
+        "Slime Panda listening on {}. {}",
+        socket.local_addr()?,
+        interrupt.hint()
     );
     thread::scope(|scope| -> Result<()> {
         // Each of the 64 slots can trigger at most one discovery save.
@@ -292,18 +325,8 @@ pub fn run(opts: Options) -> Result<()> {
         let record = capture.as_ref().map(|_| tx);
         let counters = &shared;
         let disk = scope.spawn(move || -> Result<()> {
-            if let Some(mut w) = capture {
-                use std::io::Write;
-                let mut last = 0;
-                for packet in rx {
-                    crate::write(&mut w, &packet)?;
-                    if packet.us - last >= 500_000 {
-                        w.flush()?;
-                        last = packet.us;
-                    }
-                }
-                let dropped = counters.lock().unwrap().dropped_records;
-                crate::recording::finish(w, dropped)?;
+            if let Some(w) = capture {
+                shutdown::drain(w, rx, counters)?;
             }
             Ok(())
         });
@@ -315,13 +338,17 @@ pub fn run(opts: Options) -> Result<()> {
             record,
         };
         let initial = registry.clone();
+        // Signal even if spawning the dashboard or running a tick unwinds.
+        let guard = shutdown::StopOnDrop(&stop);
         let net = scope.spawn(move || receiver.run(initial, save));
         let (dash, view) = mpsc::sync_channel(1);
         let ui = scope.spawn(move || {
             for d in view {
                 display(d, roles, opts.json);
             }
+            Ok(())
         });
+        let mut profile = opts.profile.then(profile::Window::default);
         let mut deadline = TICK;
         let mut prev = 0;
         let mut ticks = 0;
@@ -332,11 +359,14 @@ pub fn run(opts: Options) -> Result<()> {
             if deadline > elapsed {
                 thread::sleep(Duration::from_micros(deadline - elapsed));
             }
+            let started = profile.as_ref().map(|_| Instant::now());
+            let due = deadline;
             let mut state = shared.lock().unwrap();
             let us = start.elapsed().as_micros() as u64;
             deadline = (us / TICK + 1) * TICK;
             ticks += 1;
             let done = opts.seconds.is_some_and(|s| us >= u64::from(s) * 1_000_000)
+                || interrupt.requested()
                 || net.is_finished()
                 || writer.is_finished()
                 || ui.is_finished()
@@ -371,12 +401,16 @@ pub fn run(opts: Options) -> Result<()> {
                     }
                 }
             }
+            if let (Some(window), Some(at)) = (&mut profile, started) {
+                window.record(us.saturating_sub(due), at.elapsed());
+            }
             if report {
                 let n = samples.len();
                 let ingress_p99_us =
                     (n > 0).then(|| *samples.select_nth_unstable((99 * n).div_ceil(100) - 1).1);
                 let tick_hz = ticks as f64 * 1e6 / (us - prev) as f64;
                 let d = Dashboard {
+                    profile: profile.as_mut().map(profile::Window::report),
                     elapsed_us: us,
                     tick_hz,
                     ingress_p99_us,
@@ -393,12 +427,13 @@ pub fn run(opts: Options) -> Result<()> {
                 break;
             }
         }
-        stop.store(true, Ordering::Relaxed);
+        drop(guard);
         drop(dash);
-        let result = net.join().expect("network worker panicked");
-        writer.join().expect("registry worker panicked")?;
-        disk.join().expect("recording worker panicked")?;
-        ui.join().expect("dashboard panicked");
-        result
+        shutdown::join([
+            ("network", net),
+            ("registry", writer),
+            ("recording", disk),
+            ("dashboard", ui),
+        ])
     })
 }

@@ -1,7 +1,7 @@
 use crate::{
     body::{Anchors, Frame},
     skeleton::{Config, Solver},
-    tracking::Snapshot,
+    tracking::{STALE, Snapshot},
 };
 use anyhow::{Result, ensure};
 use clap::Args;
@@ -22,7 +22,7 @@ pub fn begin(out: &mut impl Write, synthetic: bool) -> Result<()> {
     let (head, _) = PAGE.split_once("/*SOURCE*/").unwrap();
     write!(
         out,
-        "{head}const mode='{}', frames=[",
+        "{head}const staleUs={STALE};\nconst mode='{}', frames=[",
         if synthetic { "Synthetic" } else { "Replay" }
     )?;
     Ok(())
@@ -30,6 +30,58 @@ pub fn begin(out: &mut impl Write, synthetic: bool) -> Result<()> {
 pub fn end(out: &mut impl Write) -> Result<()> {
     let (_, tail) = PAGE.split_once("/*SOURCE*/").unwrap();
     write!(out, "];\n{tail}")?;
+    Ok(())
+}
+
+#[test]
+fn diagnostics_preserve_sparse_frames_and_zero_confidence() -> Result<()> {
+    let mut frames = (0..5).map(|i| Frame::new(i * 20_000)).collect::<Vec<_>>();
+    frames[0].inputs.insert("hip", 0.75);
+    frames[1].input_issues.insert("hip", "stale");
+    frames[2].input_issues.insert("hip", "recovering");
+    frames[3].input_issues.insert("hip", "recovering");
+    frames[3].inputs.insert("hip", 0.);
+    frames[3].input_age_us.insert("hip", 2_000);
+    frames[4].inputs.insert("hip", 0.5);
+    frames[4].input_age_us.insert("hip", 8_000);
+    let mut page = Vec::new();
+    begin(&mut page, true)?;
+    let json = serde_json::to_string(&frames)?;
+    page.extend_from_slice(&json.as_bytes()[1..json.len() - 1]);
+    end(&mut page)?;
+    let page = String::from_utf8(page)?;
+    assert!(page.contains(&format!("const staleUs={STALE};")));
+    let (_, data) = page.split_once("frames=").unwrap();
+    let (data, _) = data.split_once("];").unwrap();
+    let embedded: serde_json::Value = serde_json::from_str(&format!("{data}]"))?;
+    assert_eq!(embedded, serde_json::to_value(frames)?);
+    assert!(embedded[0].get("input_issues").is_none());
+    assert!(embedded[2]["inputs"].get("hip").is_none());
+    assert_eq!(embedded[3]["inputs"]["hip"], 0.);
+
+    // Optional standalone browser assertions, without a JS runtime dependency.
+    if let Some(path) = std::env::var_os("PANDA_DIAGNOSTICS_TEST_HTML") {
+        let mut out = std::fs::File::create_new(path)?;
+        out.write_all(page.split_once("</html>").unwrap().0.as_bytes())?;
+        out.write_all(
+                br#"<output id="result">Diagnostics failed</output><script>
+function check(ok){if(!ok)throw Error('Unexpected diagnostics')}
+const health=replayHealth(),hip=health.sensors.get('hip');
+check(health.faults.join()==='1,2' && hip.returns.join()==='4');
+check(hip.ready===2 && hip.suppressed===1 && hip.low===.5 && hip.oldest===8000);
+check(issueFor({inputs:{hip:0}},'hip')==='recovering');
+check(issueFor({inputs:{hip:1},input_age_us:{hip:staleUs}},'hip')==='stale');
+check(percentText(.001)==='<1%');
+inputRows(frames[0]);check($('inputs').textContent.includes('Age unknown'));
+inputRows(frames[2]);check($('inputs').textContent.includes('No reading published'));
+inputRows(frames[3]);check($('count').textContent==='0 / 1 ready');
+check($('inputs').textContent.includes('Confidence 0%') && $('inputs').textContent.includes('prediction suppressed'));
+check($('tracks').querySelector('[aria-label="Next return to ready (1) for hip"]'));
+inputRows(current);
+$('result').textContent='Diagnostics passed';
+</script></html>"#,
+            )?;
+    }
     Ok(())
 }
 
@@ -111,7 +163,10 @@ impl Site {
         let stop = Arc::new(AtomicBool::new(false));
         let (data, done) = (latest.clone(), stop.clone());
         let handle = thread::spawn(move || {
-            let page = PAGE.replace("/*SOURCE*/", "const mode='Live', frames=[];");
+            let page = PAGE.replace(
+                "/*SOURCE*/",
+                &format!("const staleUs={STALE};\nconst mode='Live', frames=[];"),
+            );
             while !done.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((s, _)) => {

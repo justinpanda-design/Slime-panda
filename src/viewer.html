@@ -41,15 +41,17 @@ hr{border:0;border-top:1px solid var(--line);margin:22px 0}
 .bar div{width:0;background:var(--bamboo);height:100%}
 @media(prefers-reduced-motion:no-preference){.bar div{transition:width .08s}}
 #hint{line-height:1.55;font-size:13px;margin-bottom:0}
-#inputs{font-size:13px}
-#inputs .row{gap:6px}
+#inputs{font-size:13px;overflow-wrap:anywhere}
+#inputs .row{gap:6px;margin:0 0 3px}
+#inputs>div{margin:12px 0}
+#inputs small{display:block;line-height:1.5}
 #inputs span:first-child{text-transform:capitalize}
 #inputs span:last-child{color:var(--bamboo);font:12px Consolas,monospace;text-align:right}
 #inputs .issue span:last-child{color:var(--lavender);font-weight:bold}
 #navigation{display:flex;gap:6px;margin-top:12px}
 #navigation button{flex:1;padding:6px;font-size:13px}
 #issueInfo,#history{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
-#history .row{margin:14px 0 3px;gap:4px;text-transform:capitalize}
+#history .row{margin:14px 0 3px;gap:4px;text-transform:capitalize;flex-wrap:wrap}
 #history button{padding:4px 8px;min-height:32px;font-size:12px}
 .track{height:10px;background:var(--line);position:relative;margin-bottom:4px}
 .track:after{content:"";position:absolute;left:var(--position);top:-2px;width:2px;height:14px;background:var(--ink);box-shadow:0 0 0 1px var(--paper)}
@@ -98,7 +100,7 @@ input{display:block;width:100%;margin:0;height:32px;accent-color:var(--bamboo)}
 <div class="tools" role="group" aria-label="Camera"><button data-view="0" aria-pressed="false">Front</button><button data-view="1.5708" aria-pressed="false">Side</button><button data-view="0.52" aria-pressed="true">Orbit</button></div>
 <div class="key"><span><i></i>Sensor driven</span><span><i class="inferred"></i>Inferred</span><span>Drag to rotate · Scroll to zoom</span></div>
 </section>
-<aside>
+<aside tabindex="0" aria-label="Solver and sensor diagnostics">
 <h2>Body solver</h2><h1 id="status" aria-live="polite">Connecting…</h1>
 <div class="row"><span class="muted">Neutral calibration</span><span id="progress" class="mono"></span></div>
 <div class="bar"><div id="bar"></div></div><p id="hint" class="muted"></p>
@@ -111,7 +113,7 @@ input{display:block;width:100%;margin:0;height:32px;accent-color:var(--bamboo)}
 </div>
 <hr>
 <div class="row"><h2>Sensor inputs</h2><small id="count"></small></div>
-<small>Age · confidence</small>
+<div class="muted">Age since host receipt. Confidence scales prediction. Stale at <span id="deadline"></span> ms.</div>
 <div id="inputs"></div>
 <div id="navigation" hidden>
  <button id="previousFault">Previous input issue</button>
@@ -202,6 +204,47 @@ function draw(){
  else{ctx.fillStyle=colors.lavender;ctx.fillRect(root[0]-radius,root[1]-radius,2*radius,2*radius)}
 }
 const labels={missing_board:'No board',missing_sensor:'No sensor',offline:'Offline',stale:'Stale',sensor_error:'Sensor error',recovering:'Recovering',waiting:'Waiting'};
+$('deadline').textContent=staleUs/1000;
+function issueFor(frame,name){
+ if(frame?.input_issues?.[name])return frame.input_issues[name];
+ if(frame?.input_age_us?.[name]>=staleUs)return 'stale';
+ return frame?.inputs?.[name]===0?'recovering':null;
+}
+function inputNames(f){
+ return [...new Set([...Object.keys(f?.inputs||{}),...Object.keys(f?.input_issues||{})])];
+}
+function percentText(value){
+ if(!Number.isFinite(value))return 'unknown';
+ const n=Math.round(value*100);
+ return n===0&&value>0?'<1%':n===100&&value<1?'>99%':n+'%';
+}
+function ageText(age){
+ return Number.isFinite(age)?age/1000+' ms':'unknown';
+}
+function inputRows(f){
+ const names=inputNames(f).sort();
+ let ready=0;
+ const rows=names.map(name=>{
+   const role=name.replaceAll('_',' '),issue=issueFor(f,name),value=f.inputs?.[name],age=f.input_age_us?.[name];
+   const group=document.createElement('div'),row=document.createElement('div');
+   group.setAttribute('role','group');group.setAttribute('aria-label',role);
+   row.className=issue?'row issue':'row';
+   const a=document.createElement('span'),b=document.createElement('span'),detail=document.createElement('small');
+   a.textContent=role;
+   if(!issue&&Number.isFinite(value))ready++;
+   b.textContent=issue?(labels[issue]||issue):!Number.isFinite(value)?'No reading':age==null?'Ready':'Fresh';
+   detail.textContent=`Age ${ageText(age)} · Confidence ${percentText(value)}`;
+   row.append(a,b);group.append(row,detail);
+   if(issue){
+    const note=document.createElement('small');
+    note.textContent=value===0?'Raw pose · prediction suppressed':value==null?'No reading published':'Input flagged';
+    group.append(note);
+   }
+   return group;
+ });
+ $('count').textContent=ready+' / '+names.length+' ready';
+ $('inputs').replaceChildren(...rows);
+}
 function show(f){
   current=f;
   if(!live){
@@ -218,18 +261,7 @@ function show(f){
  const percent=Math.round((f?.progress||0)*100)+'%';
  $('bar').style.width=percent;$('progress').textContent=percent;
  $('hint').textContent=!f?'Waiting for the local server.':state==='lost'?'No fresh orientations. Check the tracker connection.':!f.joints.head?'Stand straight with feet forward and arms relaxed at your sides.':(f.anchored?'Head position anchored.':'Floor-relative position.')+' '+(f.hand_ik.some(Boolean)?'Hand targets active.':'Untracked limbs follow the body model.');
- const inputs=f?.inputs||{},issues=f?.input_issues||{};
- const names=[...new Set([...Object.keys(inputs),...Object.keys(issues)])].sort();
- $('count').textContent=names.filter(name=>!issues[name]).length+' / '+names.length+' ready';
- $('inputs').replaceChildren(...names.map(name=>{
-    const row=document.createElement('div');row.className='row';
-    const a=document.createElement('span'),b=document.createElement('span');
-    const age=f.input_age_us?.[name],issue=issues[name];
-    a.textContent=name.replaceAll('_',' ');
-    if(issue){row.classList.add('issue');b.textContent=labels[issue]||'Unavailable'}
-    else b.textContent=(age==null?'':(age/1000).toFixed(1)+' ms · ')+Math.round(inputs[name]*100)+'%';
-    row.append(a,b);return row;
- }));
+ inputRows(f);
  sides.forEach((s,i)=>$(s).textContent=f?.joints.head?f.knee_deg[i].toFixed(1)+'°':'—');
  draw();
 }
@@ -237,22 +269,27 @@ function clock(ms){const n=Math.floor(ms/1000);return Math.floor(n/60)+':'+Strin
 function replayHealth(){
  const sensors=new Map(),faults=[],bins=Math.min(160,frames.length);
  function sensor(name){
-  if(!sensors.has(name))sensors.set(name,{ready:0,issues:new Map(),starts:[],track:new Uint8Array(bins)});
+  if(!sensors.has(name))sensors.set(name,{ready:0,issues:new Map(),starts:[],returns:[],suppressed:0,track:new Uint8Array(bins)});
   return sensors.get(name);
  }
  frames.forEach((frame,i)=>{
   const bin=Math.min(bins-1,Math.floor(i*bins/Math.max(1,frames.length-1)));
-  for(const name in frame.inputs){
-   if(frame.input_issues?.[name])continue;
-   const s=sensor(name);
-   s.ready++;
-   if(!s.track[bin])s.track[bin]=1;
-  }
-  for(const name in frame.input_issues){
-   const s=sensor(name),reason=frame.input_issues[name];
+  for(const name of inputNames(frame)){
+   const s=sensor(name),reason=issueFor(frame,name),previous=issueFor(frames[i-1],name);
+   const value=frame.inputs?.[name],age=frame.input_age_us?.[name];
+   if(!reason){
+    if(!Number.isFinite(value))continue;
+    s.ready++;
+    if(previous)s.returns.push(i);
+    s.low=Math.min(s.low??value,value);
+    if(Number.isFinite(age))s.oldest=Math.max(s.oldest??age,age);
+    if(!s.track[bin])s.track[bin]=1;
+    continue;
+   }
+   if(value===0)s.suppressed++;
    s.track[bin]=2;
    s.issues.set(reason,(s.issues.get(reason)||0)+1);
-   if(frames[i-1]?.input_issues?.[name]!==reason){
+   if(previous!==reason){
     s.starts.push(i);
     if(faults[faults.length-1]!==i)faults.push(i);
    }
@@ -271,15 +308,16 @@ function lowerBound(list,value){
 function healthRows(sensors,jump){
  $('history').hidden=!sensors.size;
  for(const name of [...sensors.keys()].sort()){
-  const {ready,issues,starts,track}=sensors.get(name),role=name.replaceAll('_',' ');
+  const {ready,issues,starts,returns,suppressed,low,oldest,track}=sensors.get(name),role=name.replaceAll('_',' ');
   const group=document.createElement('div'),row=document.createElement('div'),bar=document.createElement('div'),summary=document.createElement('div');
   group.setAttribute('role','group');group.setAttribute('aria-label',role);
   row.className='row';row.textContent=role;
-  if(starts.length){
+  for(const [title,list] of [['Next issue',starts],['Next return to ready',returns]]){
+   if(!list.length)continue;
    const button=document.createElement('button');
-   button.textContent='Next issue ('+starts.length+')';
+   button.textContent=title+' ('+list.length+')';
    button.setAttribute('aria-label',button.textContent+' for '+role);
-   button.onclick=()=>jump(starts);
+   button.onclick=()=>jump(list);
    row.append(button);
   }
   const colors=['var(--line)','var(--bamboo)','var(--lavender)'],stops=[];
@@ -292,6 +330,8 @@ function healthRows(sensors,jump){
   bar.style.background=stops.length===1?colors[track[0]]:`linear-gradient(to right,${stops.join(',')})`;
   const counts=[`${ready} / ${frames.length} frames ready`];
   for(const [reason,count] of issues)counts.push(`${labels[reason]||reason}: ${count}`);
+  if(suppressed)counts.push(`Prediction suppressed on ${suppressed} raw frames`);
+  if(ready)counts.push(`Ready frames: lowest confidence ${percentText(low)}, oldest reading ${ageText(oldest)}`);
   summary.className='muted';summary.textContent=counts.join(' · ');
   group.append(row,bar,summary);$('tracks').append(group);
  }
@@ -311,7 +351,12 @@ if(live||!frames.length){
  const end=frames.length-1,stamp=i=>(frames[i].us-frames[0].us)/1000,duration=stamp(end);
  const {sensors,faults}=replayHealth();
  function description(i){
-  const issues=Object.entries(frames[i].input_issues||{}).map(([name,reason])=>name.replaceAll('_',' ')+': '+(labels[reason]||reason));
+  const issues=[];
+  for(const name of inputNames(frames[i])){
+   const reason=issueFor(frames[i],name),role=name.replaceAll('_',' ');
+   if(reason)issues.push(role+': '+(labels[reason]||reason)+(frames[i].inputs?.[name]===0?', prediction suppressed':''));
+   else if(issueFor(frames[i-1],name)&&Number.isFinite(frames[i].inputs?.[name]))issues.push(role+': ready again');
+  }
   return `Frame ${i+1} at ${clock(stamp(i))}`+(issues.length?' · '+issues.join(', '):'');
  }
  let index=0;

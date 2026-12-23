@@ -2,6 +2,9 @@
 
 ## 0.3.5 — local development
 
+- Added synthetic SVN3 sessions with timed anchors, calibration resets, embedded settings and mock driver checks. Motion Lab shows per-role freshness, suppression and recovery.
+- Added Windows console shutdown and optional `serve --profile` timing. Compared a shared-silence prediction strategy offline and retained the existing production predictor after reversal regressions.
+
 - Stream completed SVN1/SVN2 captures through analysis, playback and solving. Validate the recording before playback or export. Keep backlog diagnostics within a single connection and exercise the production replay loop from synthetic wire packets through joint reconstruction.
 
 - Extended offline replay to 49 motion clips, compared linear and adaptive prediction under noise and five packet-gap timings, and tested confidence during outages and peer comparisons across 2,160 neutral returns.

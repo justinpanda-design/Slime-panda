@@ -40,6 +40,8 @@ struct Profile {
     damped_peak_mm: f64,
     held_rms_mm: f64,
     held_peak_mm: f64,
+    shared_rms_mm: f64,
+    shared_peak_mm: f64,
     outage: hold::Window,
     after_outage: hold::Window,
     reversal: Comparison,
@@ -56,6 +58,8 @@ struct Comparison {
     damped_peak_mm: f64,
     held_rms_mm: f64,
     held_peak_mm: f64,
+    shared_rms_mm: f64,
+    shared_peak_mm: f64,
 }
 
 // SplitMix64. Draw the same three values per transmission in every profile.
@@ -115,13 +119,27 @@ fn sharp_step(ms: u64, side: usize) -> Motion {
 }
 
 fn trial(
-    mut state: u64,
+    state: u64,
     cycles: u32,
     loss: u64,
     delay: u64,
     blackout: bool,
     sharp: bool,
 ) -> Result<Profile> {
+    trial_at(state, cycles, loss, delay, blackout.then_some(3500), sharp)
+}
+
+fn trial_at(
+    mut state: u64,
+    cycles: u32,
+    loss: u64,
+    delay: u64,
+    start: Option<u64>,
+    sharp: bool,
+) -> Result<Profile> {
+    let blackout = start.is_some();
+    let begin = start.unwrap_or(0);
+    let end = begin + 300;
     let mut strict_count = 0u64;
     let mut report = Profile {
         blackout,
@@ -142,6 +160,8 @@ fn trial(
     let mut held_session = Session::default();
     let mut held_solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut weights: [hold::Weight; 6] = Default::default();
+    let mut shared_session = Session::default();
+    let mut shared_solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut bytes = Vec::with_capacity(256);
     let mut sources = [0; 6];
     let mut pending = false;
@@ -170,6 +190,7 @@ fn trial(
         stance::headset(&mut lead_session, us, motion.head, &mut bytes)?;
         stance::headset(&mut damped_session, us, motion.head, &mut bytes)?;
         stance::headset(&mut held_session, us, motion.head, &mut bytes)?;
+        stance::headset(&mut shared_session, us, motion.head, &mut bytes)?;
         let slot = (tick % 21) as usize;
         if tick % 5 == 0 {
             for (i, pitch) in motion.pitch.into_iter().enumerate() {
@@ -177,7 +198,7 @@ fn trial(
                 let lag = draw(&mut state) % (1 + delay / 2);
                 let duplicate = draw(&mut state).is_multiple_of(100) && blackout && delay > 0;
                 let stress = (700..9000).contains(&ms);
-                if blackout && (3500..3800).contains(&ms) {
+                if blackout && (begin..end).contains(&ms) {
                     report.blackout_drops += 1;
                 } else if stress && drop < loss {
                     report.random_drops += 1;
@@ -236,13 +257,19 @@ fn trial(
             weight.apply(us, &mut snapshot.poses[0]);
         }
         let held = held_session.step(us, &snapshots, &mut held_solver)?;
+        let fraction = hold::shared_fraction(std::array::from_fn(|i| snapshots[i].poses[0].age_us));
+        for (snapshot, original) in snapshots.iter_mut().zip(confidence) {
+            let weight = &mut snapshot.poses[0].confidence;
+            *weight = original * (1. - fraction) + *weight * fraction;
+        }
+        let shared = shared_session.step(us, &snapshots, &mut shared_solver)?;
         for (snapshot, original) in snapshots.iter_mut().zip(confidence) {
             snapshot.poses[0].confidence = original;
         }
         if ms < 700 {
             continue;
         }
-        if ms == 3800 && blackout {
+        if ms == end && blackout {
             pending = true;
         }
         let mut both = true;
@@ -251,6 +278,11 @@ fn trial(
             let predicted = lead_session.joint(us, &advanced, side + 1);
             let conservative = damped_session.joint(us, &damped, side + 1);
             let frozen = held_session.joint(us, &held, side + 1);
+            let gated = shared_session.joint(us, &shared, side + 1);
+            ensure!(
+                point.is_some() == gated.is_some(),
+                "shared hold changed eligibility at {us}"
+            );
             ensure!(
                 point.is_some() == frozen.is_some(),
                 "held weight changed eligibility at {us}"
@@ -273,10 +305,11 @@ fn trial(
                 session.candidate(us, &solved, side + 1).is_none()
                     && lead_session.candidate(us, &advanced, side + 1).is_none()
                     && damped_session.candidate(us, &damped, side + 1).is_none()
-                    && held_session.candidate(us, &held, side + 1).is_none(),
+                    && held_session.candidate(us, &held, side + 1).is_none()
+                    && shared_session.candidate(us, &shared, side + 1).is_none(),
                 "inferred foot escaped"
             );
-            if blackout && (3640..3800).contains(&ms) {
+            if blackout && (begin + 140..end).contains(&ms) {
                 ensure!(point.is_none(), "stale leg during outage");
             }
             if ms >= 9000 {
@@ -286,8 +319,8 @@ fn trial(
             } else {
                 report.scored_ankles += 1;
                 let mut pair = None;
-                if let (Some(p), Some(q), Some(d), Some(h)) =
-                    (point, predicted, conservative, frozen)
+                if let (Some(p), Some(q), Some(d), Some(h), Some(g)) =
+                    (point, predicted, conservative, frozen, gated)
                 {
                     let age = (us - chain.into_iter().map(|i| sources[i]).min().unwrap()) / 1000;
                     report.max_source_age_ms = report.max_source_age_ms.max(age);
@@ -295,7 +328,11 @@ fn trial(
                     let error = p.distance(*expected) * 1000.;
                     let held_error = h.distance(*expected) * 1000.;
                     ensure!(held_error.is_finite(), "nonfinite held ankle");
-                    pair = Some((error, held_error));
+                    let shared_error = g.distance(*expected) * 1000.;
+                    ensure!(shared_error.is_finite(), "nonfinite shared ankle");
+                    pair = Some((error, held_error, shared_error));
+                    report.shared_rms_mm += shared_error * shared_error;
+                    report.shared_peak_mm = report.shared_peak_mm.max(shared_error);
                     report.held_rms_mm += held_error * held_error;
                     report.held_peak_mm = report.held_peak_mm.max(held_error);
                     let lead_error = q.distance(*expected) * 1000.;
@@ -309,6 +346,8 @@ fn trial(
                     if side == moving && (5800..5900).contains(&ms) {
                         let r = &mut report.reversal;
                         r.paired_ankles += 1;
+                        r.shared_rms_mm += shared_error * shared_error;
+                        r.shared_peak_mm = r.shared_peak_mm.max(shared_error);
                         r.held_rms_mm += held_error * held_error;
                         r.held_peak_mm = r.held_peak_mm.max(held_error);
                         r.rms_mm += error * error;
@@ -333,17 +372,17 @@ fn trial(
                     report.available_ankles += 1;
                 }
                 if blackout {
-                    match ms {
-                        3500..3800 => report.outage.score(pair),
-                        3800..3900 => report.after_outage.score(pair),
-                        _ => {}
+                    if (begin..end).contains(&ms) {
+                        report.outage.score(pair);
+                    } else if (end..end + 100).contains(&ms) {
+                        report.after_outage.score(pair);
                     }
                 }
             }
             both &= ready;
         }
         if pending && both {
-            report.worst_recovery_ms = report.worst_recovery_ms.max(ms - 3800);
+            report.worst_recovery_ms = report.worst_recovery_ms.max(ms - end);
             pending = false;
         }
     }
@@ -355,12 +394,14 @@ fn trial(
     report.available_fraction = report.available_ankles as f64 / report.scored_ankles as f64;
     report.rms_mm = (report.rms_mm / report.available_ankles as f64).sqrt();
     report.held_rms_mm = (report.held_rms_mm / report.available_ankles as f64).sqrt();
+    report.shared_rms_mm = (report.shared_rms_mm / report.available_ankles as f64).sqrt();
     report.lead_rms_mm = (report.lead_rms_mm / report.available_ankles as f64).sqrt();
     report.damped_rms_mm = (report.damped_rms_mm / report.available_ankles as f64).sqrt();
     let r = &mut report.reversal;
     if r.paired_ankles > 0 {
         r.rms_mm = (r.rms_mm / r.paired_ankles as f64).sqrt();
         r.held_rms_mm = (r.held_rms_mm / r.paired_ankles as f64).sqrt();
+        r.shared_rms_mm = (r.shared_rms_mm / r.paired_ankles as f64).sqrt();
         r.lead_rms_mm = (r.lead_rms_mm / r.paired_ankles as f64).sqrt();
         r.damped_rms_mm = (r.damped_rms_mm / r.paired_ankles as f64).sqrt();
     }
