@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/panda-protocol"]
+members = ["crates/panda-protocol", "crates/panda-bridge"]
 resolver = "3"
 
 [package]
@@ -13,6 +13,7 @@ name = "SlimePanda"
 path = "src/main.rs"
 
 [dependencies]
+panda-bridge = { path = "crates/panda-bridge" }
 panda-protocol = { path = "crates/panda-protocol" }
 glam = "0.30"
 anyhow = "1"

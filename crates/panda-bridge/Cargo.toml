@@ -1,0 +1,8 @@
+[package]
+name = "panda-bridge"
+version = "0.3.5"
+edition = "2024"
+publish = false
+
+[dependencies]
+prost = "0.14.6"

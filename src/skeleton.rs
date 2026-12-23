@@ -192,7 +192,7 @@ impl Solver {
     }
 }
 
-fn synthetic_roles(count: usize) -> Roles {
+pub(crate) fn synthetic_roles(count: usize) -> Roles {
     ROLES
         .iter()
         .take(count)

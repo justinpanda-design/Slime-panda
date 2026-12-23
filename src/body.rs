@@ -110,7 +110,7 @@ const PARENTS: [Option<usize>; 13] = [
 #[derive(Serialize)]
 pub struct Segment {
     parent: Option<&'static str>,
-    world_xyzw: [f64; 4],
+    pub(crate) world_xyzw: [f64; 4],
     local_xyzw: [f64; 4],
     source: &'static str,
 }

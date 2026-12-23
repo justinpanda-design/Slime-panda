@@ -1,5 +1,7 @@
 mod body;
+mod bridge;
 mod motion;
+mod space;
 use panda_protocol as protocol;
 mod recording;
 use recording::{load, output, write};
@@ -37,6 +39,12 @@ fn command_groups_are_unique() {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Exercise an isolated protocol-2 peer, synthetic trackers and the body solver
+    BridgeCheck {
+        /// Repeat the complete two-session scenario and report wall-clock times
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=1000))]
+        runs: Option<u32>,
+    },
     /// Run the tracker server on a trusted private network. Close SlimeVR first.
     Serve(server::Options),
     /// Reconstruct an SVN1 or SVN2 recording to JSON lines or an interactive HTML replay
@@ -228,8 +236,34 @@ fn loopback_tracker() {
     assert_eq!(packets[3].rotations, vec![(0, [0., 0., 0., 1.])]);
     std::fs::remove_file(path).unwrap();
 }
+fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_json::Value> {
+    run()?;
+    let mut times = Vec::with_capacity(runs as usize);
+    for _ in 0..runs {
+        let start = Instant::now();
+        run()?;
+        times.push(start.elapsed().as_nanos());
+    }
+    times.sort_unstable();
+    let percentile = |p: usize| times[(p * times.len()).div_ceil(100) - 1];
+    Ok(
+        serde_json::json!({"runs":runs,"median_ns":percentile(50),"p95_ns":percentile(95),"p99_ns":percentile(99),"worst_ns":percentile(100)}),
+    )
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::BridgeCheck { runs } => {
+            let reference = bridge::check()?;
+            let mut report = serde_json::to_value(&reference)?;
+            if let Some(n) = runs {
+                report["scenario_timing"] = benchmark(n, || {
+                    ensure!(bridge::check()? == reference, "non-deterministic scenario");
+                    Ok(())
+                })?;
+            }
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::Solve(args) => skeleton::replay(args)?,
         Command::Demo { output } => skeleton::demo(&output)?,
         Command::WireBench => tracking::wire_bench()?,
@@ -320,20 +354,14 @@ fn main() -> Result<()> {
         }
         Command::Bench { input, runs } => {
             let (sim, p) = load(&input)?;
-            let mut times = vec![];
-            for _ in 0..=runs {
-                let start = Instant::now();
+            let mut summary = benchmark(runs, || {
                 std::hint::black_box(report::analyze(sim, &p));
-                times.push(start.elapsed().as_nanos());
-            }
-            times.remove(0);
-            times.sort_unstable();
-            let percentile = |p: usize| times[(p * times.len()).div_ceil(100) - 1];
-            let median = percentile(50);
-            println!(
-                "{}",
-                serde_json::json!({"packets":p.len(),"runs":runs,"median_ns":median,"p95_ns":percentile(95),"p99_ns":percentile(99),"worst_ns":percentile(100),"median_ns_per_packet":median as f64/p.len() as f64})
-            );
+                Ok(())
+            })?;
+            summary["packets"] = p.len().into();
+            summary["median_ns_per_packet"] =
+                (summary["median_ns"].as_f64().unwrap() / p.len() as f64).into();
+            println!("{summary}");
         }
         Command::Compare {
             baseline,

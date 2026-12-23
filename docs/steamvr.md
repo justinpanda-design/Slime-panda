@@ -4,6 +4,28 @@
 
 Use an opt-in replacement for the **server side** of the driver's pipe. Keep the driver responsible for SteamVR device registration, pose submission and room conversion. Run only one tracker endpoint and pipe owner. Leave the official server, driver files, SteamVR settings and chaperone files untouched during development. **Even a test `TrackerAdded` can persist settings:** [TrackerDevice::Activate](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/TrackerDevice.cpp#L182-L206) writes a role under `/devices/slimevr/<serial>`; the source warns that it takes a SteamVR restart to apply. Gate registration separately from listening.
 
+## Offline check
+
+`SlimePanda bridge-check` exercises the protocol with an in-memory peer. `crates/panda-bridge` handles framed protobuf messages; `src/bridge.rs` handles input selection, session state and output validity. `src/space.rs` maps anchors and segment poses. The simulation runs the existing freshness logic and solver with eight neutral synthetic sensors, zero mounting offsets and selected mock controller serials. It does not connect to any installed driver. Six sensors in the example arrangement have no direct foot inputs: a separate regression test requires waist-only publication in that case.
+
+Each session has 600 virtual ticks at 2 ms intervals. Device adds and OK statuses precede the version announcement at 20 ms. Missing version times out after one second; mismatch fails the session. Calibration completes at 520 ms. The HMD turns at 600 ms. Left controller samples pause from 600 to 750 ms, leaving only the right IK target after the 100 ms expiry. At 800 ms the HMD switches to rotation-only until 900 ms. A transport pause from 1,000 to 1,120 ms expires the last HMD observation at 1,090 ms. Independently timed expiry sends BUSY even without a new input batch. A fresh position restores validity. Closing sends DISCONNECTED and discards cached state. Neutral headings are +90° then −90°.
+
+Acceptance: zero adds before a valid solution, one add per role per session, stable serials, no valid output while the HMD is invalid, hand-specific expiry, and neutral output within 0.1 mm and 0.01° of the expected geometry after wire conversion. The check exits with an error on invalid state or geometry. Tests additionally verify byte splits, short writes, EOF, malformed lengths, unknown events, anonymous OS pipes, ID overlap, incomplete XYZ, invalid quaternions and stale solver frames. The anonymous pipe test covers byte transport only. The diagnostic has no asynchronous writer, named pipe, real activation or chaperone access. Blocking I/O must remain on a separate worker in a live implementation.
+
+**Windows x64 release, December 23, 2026.** `bridge-check --runs 100` reported 6 adds, 276 positions, 12 invalidations and 6 disconnects per two-session scenario. Maximum position discrepancy was 1.283 × 10⁻⁷ m rounded up; orientation discrepancy was zero in this fixture. One reference and one warmup preceded 100 identical measured runs. Nearest-rank median 2.523 ms, p95 2.7513 ms, p99 3.1836 ms, maximum 4.1318 ms for all 1,200 virtual ticks together. Includes generation, serialization, decoding, solving and peer checks. These timings exclude real transport, waiting and rendering. The geometry discrepancy measures synthetic conversion consistency only. There is no prior equivalent bridge benchmark.
+
+### Independent wire fixtures
+
+`tools/BridgeReference.java` generates five framed examples using the generated classes of the [same JAR as the parser comparison](server.md#offline-reference-benchmark). Only generated message classes are used. The Java runtime emitted a deprecation warning for protobuf's `sun.misc.Unsafe` use. With `$jdk` and `$jar` from that guide:
+
+```powershell
+& "$jdk\bin\javac.exe" -proc:none -classpath $jar -d target tools/BridgeReference.java
+& "$(Split-Path $jar)\jre\bin\java.exe" -classpath "target;$jar" BridgeReference
+.\dev.cmd test --release --locked -p panda-bridge
+```
+
+Compare the printed hex lines to `crates/panda-bridge/tests/wire.rs`. Rust checks both directions, including explicit zero coordinates. The wire subset omits velocity, battery, user actions, and status extras. Prost 0.14.6 and prost-derive declare Apache-2.0, bytes declares MIT, and the added either, itertools and syn versions declare MIT OR Apache-2.0. No upstream schema or generated source is bundled.
+
 ## Windows protocol 2
 
 References: [server v21.1.0 endpoints](https://github.com/SlimeVR/SlimeVR-Server/blob/v21.1.0/server/desktop/src/main/java/dev/slimevr/desktop/Main.kt#L200-L238), [ProtobufBridge](https://github.com/SlimeVR/SlimeVR-Server/blob/v21.1.0/server/desktop/src/main/java/dev/slimevr/desktop/platform/ProtobufBridge.kt), [SteamVRBridge](https://github.com/SlimeVR/SlimeVR-Server/blob/v21.1.0/server/desktop/src/main/java/dev/slimevr/desktop/platform/SteamVRBridge.kt), driver [client](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/bridge/BridgeClient.hpp), [transport constants](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/bridge/BridgeTransport.hpp), [framing](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/bridge/BridgeTransport.cpp#L76-L143) and [proto3 schema](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/bridge/ProtobufMessages.proto).
@@ -22,6 +44,12 @@ References: [server v21.1.0 endpoints](https://github.com/SlimeVR/SlimeVR-Server
 [Driver input loop](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/VRDriver.cpp#L98-L307): `GetRawTrackedDevicePoses(0)` followed by processing and a 2 ms sleep, with no guaranteed rate. It skips `slimevr` and `standable`, reports device indices as IDs, and can send rotation-only fallback as `OCCLUDED`/`IMU` **with XYZ present**. Accept only announced, fresh `OK`/`FULL` anchors: HMD index 0 role 19 and explicitly selected hands 11/12. Reject ambiguous devices and feedback from virtual outputs. Clear old anchors on status loss, ID reassignment or EOF.
 
 Follow the official server's input-paced updates: consume the latest coherent solve once per new input batch. Keep control messages ordered, coalesce poses by ID, bound queues and run expiry independently of incoming traffic. Timestamp receipt on the solver's monotonic clock. Proposed initial anchor timeout: 100 ms. On a stalled writer stop queuing, report failure and reopen with fresh state. A broken pipe prevents sending final status; verify runtime behavior before promising that a crashed server clears trackers.
+
+### Activation and identity hazards
+
+The [default device pose](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/IVRDevice.hpp#L45-L55) can be valid at the origin. [Position and status handlers](https://github.com/SlimeVR/SlimeVR-OpenVR-Driver/blob/v6.0.0/src/TrackerDevice.cpp#L42-L152) can discard messages before activation. No activation acknowledgement exists in protocol 2. Gate registration on a valid solve, repeat fresh positions and verify activation races and invalidation delivery before live use. A single BUSY may be lost during activation. Retain identical role, ID and serial across reconnects because serial reuse can leave old ID mappings.
+
+Status is sent on changes, so retain it independently of pose age. Generic handed trackers can report the same role; require explicit selection by serial in addition to role. The mock fixes those identities locally. A production client must request the user's selection and keep it private.
 
 ## Coordinate contract
 

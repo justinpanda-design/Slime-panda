@@ -1,6 +1,6 @@
 # Slime Panda — Rust tracking engine 0.3.5
 
-Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint skeleton, publishes orientations and joint positions, and records and replays motion. SteamVR output is a future phase. This program does not write tracker settings or flash firmware.
+Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint skeleton, publishes orientations and joint positions, and records and replays motion. The SteamVR bridge currently runs against a simulated peer only. This program does not write tracker settings or flash firmware.
 
 - [Upstream audit and hardware compatibility](docs/audit.md)
 - [Architecture, measurements and next experiments](docs/validation.md)
@@ -22,6 +22,15 @@ Start-Process captures/demo.html
 ```
 
 The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom, and scrub to inspect knee flexion. For a live session, first identify boards and assign sensor roles as described in [the solver guide](docs/solver.md).
+
+## Check the driver protocol offline
+
+```powershell
+.\target\release\SlimePanda.exe bridge-check
+.\target\release\SlimePanda.exe bridge-check --runs 100
+```
+
+The first command checks two simulated driver sessions with the Rust solver. The second also times the complete scenario. Neither command opens SteamVR, creates devices or reads personal tracking data. See the [scenario and its limits](docs/steamvr.md#offline-check).
 
 ## Real-time server
 
@@ -80,4 +89,4 @@ Tested on x64 Windows with stable Rust 1.100.1 MSVC and Visual Studio C++ tools.
 .\dev.cmd fmt --all --check
 ```
 
-All server, filtering, skeletal math and automated tests are Rust. Motion Lab uses a browser canvas and JavaScript for display and playback. The `.cmd` helper only locates build tools. `tools/Reference.java` is an optional offline comparison harness that calls the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.
+All server, filtering, skeletal math and automated tests are Rust. Motion Lab uses a browser canvas and JavaScript for display and playback. The `.cmd` helper only locates build tools. `tools/Reference.java` and `tools/BridgeReference.java` are optional offline comparison harnesses using the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.
