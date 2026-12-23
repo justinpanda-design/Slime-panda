@@ -1,7 +1,7 @@
 # Seeded six-board network simulation
 
 `SlimePanda.exe network-check --cycles 60 --seed 20261223` runs nine
-standard trials plus two sharp reversal controls, each ten minutes long
+standard trials plus four sharp reversal controls, each ten minutes long
 in virtual time. Each standard trial has
 the same seated bend, crouch and alternating step as [soak-check](solver.md#offline-reliability-check).
 Six boards send at 100 Hz. The headset is clean. A 500 Hz solver consumes
@@ -54,7 +54,7 @@ outside that model.
 
 ## Causal rotation lead (offline only)
 
-Each trial runs two independent solver sessions with identical headset
+Each trial runs three independent solver sessions with identical headset
 and board arrivals. The baseline already filters rotations and predicts
 from receipt age. The competitor advances each board rotation before
 the same filter. It estimates angular velocity from the shortest rotation
@@ -67,15 +67,15 @@ and a constant transit delay can produce no jitter at all.
 
 Only rotation, host receipt time, confidence and jitter enter the
 estimator. Source times, schedule parameters, reference motion and
-reversal timing stay in the simulator. Both paths must agree on ankle
+reversal timing stay in the simulator. All three paths must agree on ankle
 availability and withhold inferred foot orientations. `lead_rms_mm` and
 `lead_peak_mm` use all the same available ankles as the baseline, including
 those excluded by the strict preview.
 
 `reversal` scores only the moving ankle in the first 100 ms after the
 step changes direction (5,800–5,898 ms inclusive). The standard step
-slows smoothly through the turn. `sharp_reversals` repeats the clean
-and delay-only schedules with a triangular swing instead: the thigh
+slows smoothly through the turn. `sharp_reversals` repeats clean, delay
+alone, 30% loss alone and combined 30% loss with a triangular swing: the thigh
 rotates 0° → 45° → 0° over 600 ms with an instantaneous change from
 +150°/s to −150°/s. The shin stays vertical. This deliberately abrupt
 stress case tests how long the old direction influences the estimate.
@@ -109,6 +109,51 @@ increased full-window RMS and peak in every control. At the sharp turn,
 the velocity estimate still includes forward motion after the thigh
 starts moving back. With delay, peak error rose by 27.69 mm. These
 results argue against enabling this heuristic in production.
+
+## Conservative damping (offline only)
+
+The third session starts from the original rotations. It offsets some
+of the solver's built-in prediction during fast, steady motion. Each
+board uses the shortest rotation between consecutive host receipts.
+The offset points back toward the previous raw rotation, increasing
+linearly from 0 ms at 60°/s to 3 ms at 120°/s, limited to half the
+observed rotation and 0.5°. Damping pauses for 50 ms when successive
+rotation vectors have a negative dot product, and whenever measured
+interarrival jitter is at least 2 ms. A reversal cannot be detected
+until a new observation arrives. Held ticks reuse the result; invalid
+poses, zero confidence and gaps over 50 ms reset history.
+
+`damped_receipts` counts changed board rotations at receipt ticks in
+the scored window. `damped_rms_mm` and `damped_peak_mm` use the same
+ankles as baseline and lead, both overall and in `reversal`.
+
+### Rust debug run, seed 20261223, 5 cycles
+
+`SlimePanda.exe network-check --cycles 5 --seed 20261223` produced
+the following **baseline / lead / damped** errors in mm. Counts are
+available ankles in the full window and moving ankles in the turn.
+These short trials informed the gates; they are not independent validation.
+
+| Motion and schedule | Counts | Changed receipts | Full RMS | Full peak | Turn RMS | Turn peak |
+|---|---:|---:|---:|---:|---:|---:|
+| Smooth, clean | 41500 / 250 | 4000 | 3.36 / 4.84 / 2.60 | 11.26 / 15.16 / 9.08 | 1.25 / 1.02 / 1.25 | 2.06 / 1.59 / 2.06 |
+| Sharp, clean | 41500 / 250 | 3835 | 3.45 / 5.11 / 2.65 | 25.57 / 34.78 / 18.65 | 6.31 / 8.85 / 5.86 | 22.00 / 26.60 / 18.54 |
+| Smooth, delay | 41500 / 250 | 0 | 9.36 / 10.45 / 9.36 | 51.03 / 52.97 / 51.03 | 2.21 / 1.65 / 2.21 | 4.92 / 3.83 / 4.92 |
+| Sharp, delay | 41500 / 250 | 0 | 9.79 / 10.83 / 9.79 | 55.23 / 58.97 / 55.23 | 21.31 / 24.15 / 21.31 | 51.59 / 51.01 / 51.59 |
+| Smooth, 30% loss | 41125 / 225 | 3 | 4.15 / 7.48 / 4.15 | 49.61 / 46.33 / 49.61 | 1.69 / 1.56 / 1.69 | 6.14 / 6.73 / 6.14 |
+| Sharp, 30% loss | 41125 / 225 | 3 | 4.66 / 8.12 / 4.66 | 87.06 / 69.78 / 87.06 | 17.05 / 20.54 / 17.05 | 67.45 / 60.75 / 67.45 |
+| Smooth, combined 30% | 37464 / 233 | 0 | 13.53 / 13.26 / 13.53 | 119.34 / 105.04 / 119.34 | 2.54 / 2.58 / 2.54 | 7.71 / 8.43 / 7.71 |
+| Sharp, combined 30% | 37464 / 233 | 0 | 14.25 / 13.90 / 14.25 | 119.34 / 105.04 / 119.34 | 30.64 / 34.23 / 30.64 | 79.12 / 76.72 / 79.12 |
+| Smooth, blackout alone | 40400 / 250 | 3890 | 7.25 / 7.70 / 6.95 | 105.06 / 100.10 / 105.41 | 1.25 / 1.02 / 1.25 | 2.06 / 1.59 / 2.06 |
+
+Damping improved clean sharp-turn RMS and peak over both other paths.
+**Regression:** blackout-only peak rose by 0.34 mm over baseline
+before rounding, despite lower RMS. Damping also gave up lead's smooth
+clean turn improvement and its lower loss-only sharp peak. All delayed
+trials fell back to baseline; loss alone changed full RMS by less than
+0.001 mm. There is no demonstrated delay compensation here. An earlier
+ungated version raised clean sharp-turn RMS to 7.42 mm and delayed
+sharp-turn peak to 57.24 mm. Production behavior remains unchanged.
 
 ## Longer run and repeatability
 

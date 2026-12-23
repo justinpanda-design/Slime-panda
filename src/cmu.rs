@@ -7,6 +7,8 @@ use glam::{DQuat as Q, DVec3 as V, EulerRot};
 use serde::Serialize;
 use std::{io::Read, path::Path};
 mod continuity;
+mod extension;
+mod replay;
 use continuity::Continuity;
 
 #[derive(Default, Serialize)]
@@ -14,6 +16,8 @@ pub(crate) struct Scores {
     frames: usize,
     ideal: Errors,
     shin_yaw_5deg: Errors,
+    shin_pitch_5deg: Errors,
+    six_board: replay::Report,
 }
 
 #[derive(Default, Serialize)]
@@ -33,6 +37,7 @@ struct Errors {
     discontinuities: usize,
     reversed_samples: usize,
     extended_samples: usize,
+    extension: extension::Comparison,
     #[serde(skip)]
     history: [Continuity; 2],
 }
@@ -49,6 +54,7 @@ impl Errors {
         let joint = |key: &str| V::from_array(f.joints[key]);
         let actual = joint("left_ankle") - joint("left_hip");
         let local = thigh.conjugate() * (shin * V::NEG_Y);
+        self.extension.add(thigh, local, actual, expected);
         let old = local.z.atan2(-local.y).clamp(0., 155_f64.to_radians());
         self.endpoint_changes += usize::from((old.to_degrees() - f.knee_deg[0]).abs() > 1.);
         let previous = thigh * (V::NEG_Y + Q::from_rotation_x(-old) * V::NEG_Y) * 0.44;
@@ -86,6 +92,7 @@ impl Errors {
         self.adaptive_peak_mm = self.adaptive_peak_mm.max(squared.sqrt());
     }
     fn finish(&mut self, count: usize) {
+        self.extension.finish(count);
         for sum in [
             &mut self.signed_clamp_rms_mm,
             &mut self.current_rms_mm,
@@ -192,6 +199,7 @@ fn parse(text: &str) -> Result<Scores> {
         ..Default::default()
     };
     let mut row = [0_f64; 96];
+    let mut replay = replay::Trial::new()?;
     for n in 0..frames {
         let mut values = lines
             .next()
@@ -214,8 +222,10 @@ fn parse(text: &str) -> Result<Scores> {
                 row[j + 2].to_radians(),
             )
         };
+        let basis = Q::from_rotation_y(std::f64::consts::PI);
+        let root = basis * rotation(0) * basis.conjugate();
+        let mut sample = [root; 6];
         for (side, i) in [1, 6].into_iter().enumerate() {
-            let basis = Q::from_rotation_y(std::f64::consts::PI);
             let upper = basis * rotation(0) * rotation(i) * rotation(i + 1);
             let lower = upper * rotation(i + 2);
             let direction = |v: V| -> Result<V> {
@@ -232,6 +242,8 @@ fn parse(text: &str) -> Result<Scores> {
             // as the world frame. Otherwise flexion reads as extension.
             let thigh = upper * Q::from_rotation_arc(V::NEG_Y, a) * basis.conjugate();
             let shin = lower * Q::from_rotation_arc(V::NEG_Y, b) * basis.conjugate();
+            sample[2 + side] = thigh;
+            sample[4 + side] = shin;
             result.ideal.add(side, thigh, shin, expected);
             result.shin_yaw_5deg.add(
                 side,
@@ -239,11 +251,20 @@ fn parse(text: &str) -> Result<Scores> {
                 Q::from_rotation_y(5_f64.to_radians()) * shin,
                 expected,
             );
+            result.shin_pitch_5deg.add(
+                side,
+                thigh,
+                shin * Q::from_rotation_x(5_f64.to_radians()),
+                expected,
+            );
         }
+        replay.push(n - 1, sample, &mut result.six_board)?;
     }
+    result.six_board.finish();
     ensure!(lines.next().is_none(), "extra frames");
     result.ideal.finish(2 * result.frames);
     result.shin_yaw_5deg.finish(2 * result.frames);
+    result.shin_pitch_5deg.finish(2 * result.frames);
     Ok(result)
 }
 
@@ -289,6 +310,70 @@ fn verify_reference(id: &str, report: &Scores) {
 }
 
 #[test]
+#[ignore = "requires lateral movement clips; see docs/pose-validation.md"]
+fn lateral_motion_corpus() -> Result<()> {
+    for id in [
+        "141_32", "75_05", "127_13", "127_14", "141_30", "141_31", "141_33", "141_34", "05_11",
+        "69_42",
+    ] {
+        let file = format!("target/cmu-validation/{id}.bvh");
+        let report = check(Path::new(&file)).with_context(|| file)?;
+        verify_replay(id, &report);
+        for (trial, x) in [
+            ("ideal", &report.ideal),
+            ("yaw", &report.shin_yaw_5deg),
+            ("pitch", &report.shin_pitch_5deg),
+        ] {
+            let e = &x.extension;
+            println!(
+                "{id} {trial} {} {} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}",
+                report.frames,
+                e.adjusted,
+                x.current_rms_mm,
+                e.shared.ankle_rms_mm,
+                e.shared.knee_rms_mm,
+                e.bounded.ankle_rms_mm,
+                e.bounded.knee_rms_mm,
+                e.balanced.ankle_rms_mm,
+                e.balanced.knee_rms_mm
+            );
+            assert!(e.bounded.knee_peak_mm < 19.2);
+            assert!(e.shared.ankle_rms_mm.is_finite());
+        }
+        if id == "141_32" {
+            let x = &report.ideal;
+            assert!(x.extension.shared.ankle_rms_mm < x.current_rms_mm);
+            assert!(x.extension.shared.knee_rms_mm > x.extension.bounded.knee_rms_mm);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify_replay(id: &str, report: &Scores) {
+    let r = &report.six_board;
+    println!("pipeline {id} {}", serde_json::to_string(r).unwrap());
+    assert_eq!(r.ticks, 1 + (report.frames - 1) * 500 / 120);
+    assert_eq!(r.ticks, r.stress.scored_ticks + r.stress.withheld_ticks);
+    assert!(r.stress.withheld_ticks > 0 && r.stress.scored_ticks > 0);
+    if id == "141_32" {
+        assert!(r.balanced.ankle_rms_mm < 10. && r.filtered.ankle_rms_mm > 24.);
+        assert_eq!(r.stress.withheld_ticks, 240);
+        assert!(r.stress.balanced.ankle_rms_mm < 34. && r.stress.baseline.ankle_rms_mm > 40.);
+    }
+    if id == "49_06" {
+        assert!(r.stress.balanced.ankle_rms_mm > r.stress.baseline.ankle_rms_mm);
+    }
+    if id == "111_03" || id == "111_12" {
+        assert!(r.continuous.ankle_rms_mm < 0.2 * r.filtered.ankle_rms_mm);
+    }
+    assert!(r.filtered.ankle_rms_mm.is_finite());
+    if report.ideal.axis_switches == 0 && report.ideal.discontinuities == 0 {
+        assert_eq!(r.filtered, r.continuous);
+    }
+}
+
+#[test]
 #[ignore = "requires the ten additional CMU clips; see docs/pose-validation.md"]
 fn additional_motion_corpus() -> Result<()> {
     for id in [
@@ -298,6 +383,7 @@ fn additional_motion_corpus() -> Result<()> {
         let file = format!("target/cmu-validation/{id}.bvh");
         let report = check(Path::new(&file)).with_context(|| file)?;
         println!("{id} {}", serde_json::to_string(&report)?);
+        verify_replay(id, &report);
         assert!(report.ideal.direct_rms_mm < 1e-6);
         assert!(report.ideal.adaptive_rms_mm.is_finite());
         verify_reference(id, &report);
@@ -314,6 +400,7 @@ fn public_motion_corpus() -> Result<()> {
         let file = format!("target/cmu-validation/{id}.bvh");
         let report = check(Path::new(&file)).with_context(|| file)?;
         println!("{id} {}", serde_json::to_string(&report)?);
+        verify_replay(id, &report);
         assert!(report.frames > 100);
         assert!(report.ideal.current_rms_mm <= report.ideal.signed_clamp_rms_mm + 1e-6);
         assert!(report.ideal.direct_rms_mm < 1e-6);

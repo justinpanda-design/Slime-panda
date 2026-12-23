@@ -2,6 +2,8 @@
 use super::*;
 use glam::DVec3 as V;
 
+mod repeat;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Case {
     Aligned,

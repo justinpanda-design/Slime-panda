@@ -1,14 +1,15 @@
 # Six-board mounting validation
 
-Run the three test-only experiments from the repository root:
+Run the test-only experiments from the repository root:
 
 ```powershell
 .\dev.cmd test --offline --bin SlimePanda skeleton::mount -- --nocapture --test-threads=1
 .\dev.cmd test --offline --release --bin SlimePanda skeleton::mount -- --nocapture --test-threads=1
 ```
 
-**Execution status:** The debug Rust tests passed. Windows Application
-Control blocked the release test executable (4551).
+**Execution status:** All seven debug mounting tests passed. Windows
+Application Control blocked an earlier release test executable (4551).
+The repeated-hold experiment was tested in debug only.
 
 ## Fixture and scoring
 
@@ -87,3 +88,40 @@ All three missed gradual hinge slip. In a paired control the slipped
 sensor and a genuinely bending leg give equal rotations at every sample
 of the ramp. A second independent observation or verified neutral pose
 is needed before attributing that mismatch to a mount.
+
+## Competing diagnostic: confirmed repeat of neutral
+
+`mount/repeat.rs` compares raw synthetic readings from 0–500 ms and
+2600–3100 ms. It extends the final pose into a second hold without
+changing the solver scoring interval. Both holds require an external
+confirmation flag. Stillness never supplies that confirmation. Each hold
+must provide 51 synchronized samples per board at 100 Hz and pass the
+existing `Motion::calibrate` stillness and readiness checks. An unconfirmed
+return, movement during the slip ramp, or even one missing reading on any
+board in either window gives **no verdict**.
+
+At matching sample indices, compute `inverse(hip) * board` in each hold
+and measure the angle between those two rotations. Flag a board if its
+median angle exceeds 5° (an experimental threshold). This uses the full
+orientation, including twist about the limb. A shared world rotation
+cancels. A shifted hip reference can make several boards look different.
+
+| Synthetic condition | Repeat result |
+|---|---|
+| Fixed mounts, fixed heading bias, or resolved brief roll | 0° on every board |
+| Initial thigh pitched 10°, straight return | Left thigh 10° |
+| Gradual shin slip retained on return | Left shin 15° |
+| Unchanged mount, return with 15° knee bend incorrectly confirmed | Identical readings to retained slip |
+| Same 10° thigh bend in both holds | No flag |
+| Shared 60° turn | No flag |
+| Shared turn plus 12° axial shin twist | Left shin 12° despite unchanged downward direction |
+| Shared turn with 0.8° roll jitter and alternating shin quaternion signs | No flag |
+| Shared turn with jitter and 12° twist | Left shin flagged |
+
+The repeat catches two discrepancies missed by all three motion detectors,
+but only after the second hold finishes at 3.10 s. It cannot date the
+change, verify anatomical neutral, or distinguish strap motion from a
+different posture or sensor drift. A consistent result can coexist with
+substantial tracking error, as the heading case shows. These tests model
+confirmation and missing samples directly; they do not exercise a user
+interface, packet loss recovery, hardware, or automatic correction.

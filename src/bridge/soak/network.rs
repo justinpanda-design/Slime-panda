@@ -1,6 +1,7 @@
 //! Receiver timestamps exclude transit time. Keep source times in the
 //! simulator only, so we can quantify that blind spot without leaking truth.
 use super::*;
+mod damping;
 mod lead;
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -33,6 +34,9 @@ struct Profile {
     worst_recovery_ms: u64,
     lead_rms_mm: f64,
     lead_peak_mm: f64,
+    damped_receipts: u64,
+    damped_rms_mm: f64,
+    damped_peak_mm: f64,
     reversal: Comparison,
 }
 
@@ -43,6 +47,8 @@ struct Comparison {
     peak_mm: f64,
     lead_rms_mm: f64,
     lead_peak_mm: f64,
+    damped_rms_mm: f64,
+    damped_peak_mm: f64,
 }
 
 // SplitMix64. Draw the same three values per transmission in every profile.
@@ -55,7 +61,7 @@ fn draw(state: &mut u64) -> u64 {
 }
 
 pub(crate) fn run(seed: u64, cycles: u32) -> Result<Matrix> {
-    let profiles = [
+    let profiles: Vec<Profile> = [
         (0, 0, false),
         (0, 0, true),
         (0, 40, false),
@@ -69,9 +75,19 @@ pub(crate) fn run(seed: u64, cycles: u32) -> Result<Matrix> {
     .into_iter()
     .map(|(loss, delay, blackout)| trial(seed, cycles, loss, delay, blackout, false))
     .collect::<Result<_>>()?;
-    let sharp_reversals = [0, 40]
+    let sharp_reversals = [0, 2, 3, 8]
         .into_iter()
-        .map(|delay| trial(seed, cycles, 0, delay, false, true))
+        .map(|i| {
+            let p = &profiles[i];
+            trial(
+                seed,
+                cycles,
+                p.loss_percent,
+                p.delay_max_ms,
+                p.blackout,
+                true,
+            )
+        })
         .collect::<Result<_>>()?;
     Ok(Matrix {
         seed,
@@ -113,6 +129,9 @@ fn trial(
     let mut lead_session = Session::default();
     let mut lead_solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut history = [const { lead::History::new() }; 6];
+    let mut damped_session = Session::default();
+    let mut damped_solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
+    let mut damping: [damping::History; 6] = Default::default();
     let mut bytes = Vec::with_capacity(256);
     let mut sources = [0; 6];
     let mut pending = false;
@@ -139,6 +158,7 @@ fn trial(
         };
         stance::headset(&mut session, us, motion.head, &mut bytes)?;
         stance::headset(&mut lead_session, us, motion.head, &mut bytes)?;
+        stance::headset(&mut damped_session, us, motion.head, &mut bytes)?;
         let slot = (tick % 21) as usize;
         if tick % 5 == 0 {
             for (i, pitch) in motion.pitch.into_iter().enumerate() {
@@ -184,12 +204,21 @@ fn trial(
             b.snapshot_at(i as u16 + 1, us, &mut snapshots, i);
         }
         let solved = session.step(us, &snapshots, &mut solver)?;
-        // Baseline consumed the original snapshots. Change only rotations;
-        // the next tick rebuilds every snapshot from the unmodified boards.
+        // Both competitors must start from the same unmodified rotations.
+        let raw: [_; 6] = std::array::from_fn(|i| snapshots[i].poses[0].xyzw);
         for (h, snapshot) in history.iter_mut().zip(&mut snapshots) {
             h.apply(us, &mut snapshot.poses[0]);
         }
         let advanced = lead_session.step(us, &snapshots, &mut lead_solver)?;
+        for ((h, snapshot), original) in damping.iter_mut().zip(&mut snapshots).zip(raw) {
+            snapshot.poses[0].xyzw = original;
+            h.apply(us, &mut snapshot.poses[0]);
+            let pose = &snapshot.poses[0];
+            if (700..9000).contains(&ms) && pose.age_us == Some(0) && pose.xyzw != original {
+                report.damped_receipts += 1;
+            }
+        }
+        let damped = damped_session.step(us, &snapshots, &mut damped_solver)?;
         if ms < 700 {
             continue;
         }
@@ -200,6 +229,11 @@ fn trial(
         for (side, expected) in motion.ankles.iter().enumerate() {
             let point = session.joint(us, &solved, side + 1);
             let predicted = lead_session.joint(us, &advanced, side + 1);
+            let conservative = damped_session.joint(us, &damped, side + 1);
+            ensure!(
+                point.is_some() == conservative.is_some(),
+                "damping changed eligibility at {us}"
+            );
             ensure!(
                 point.is_some() == predicted.is_some(),
                 "lead changed eligibility at {us}"
@@ -212,7 +246,8 @@ fn trial(
             );
             ensure!(
                 session.candidate(us, &solved, side + 1).is_none()
-                    && lead_session.candidate(us, &advanced, side + 1).is_none(),
+                    && lead_session.candidate(us, &advanced, side + 1).is_none()
+                    && damped_session.candidate(us, &damped, side + 1).is_none(),
                 "inferred foot escaped"
             );
             if blackout && (3640..3800).contains(&ms) {
@@ -224,12 +259,16 @@ fn trial(
                 }
             } else {
                 report.scored_ankles += 1;
-                if let (Some(p), Some(q)) = (point, predicted) {
+                if let (Some(p), Some(q), Some(d)) = (point, predicted, conservative) {
                     let age = (us - chain.into_iter().map(|i| sources[i]).min().unwrap()) / 1000;
                     report.max_source_age_ms = report.max_source_age_ms.max(age);
                     report.source_age_at_least_100ms += u64::from(age >= 100);
                     let error = p.distance(*expected) * 1000.;
                     let lead_error = q.distance(*expected) * 1000.;
+                    let damped_error = d.distance(*expected) * 1000.;
+                    ensure!(damped_error.is_finite(), "nonfinite damped ankle");
+                    report.damped_rms_mm += damped_error * damped_error;
+                    report.damped_peak_mm = report.damped_peak_mm.max(damped_error);
                     ensure!(lead_error.is_finite(), "nonfinite lead ankle");
                     report.lead_rms_mm += lead_error * lead_error;
                     report.lead_peak_mm = report.lead_peak_mm.max(lead_error);
@@ -240,6 +279,8 @@ fn trial(
                         r.peak_mm = r.peak_mm.max(error);
                         r.lead_rms_mm += lead_error * lead_error;
                         r.lead_peak_mm = r.lead_peak_mm.max(lead_error);
+                        r.damped_rms_mm += damped_error * damped_error;
+                        r.damped_peak_mm = r.damped_peak_mm.max(damped_error);
                     }
                     if chain
                         .iter()
@@ -271,10 +312,12 @@ fn trial(
     report.available_fraction = report.available_ankles as f64 / report.scored_ankles as f64;
     report.rms_mm = (report.rms_mm / report.available_ankles as f64).sqrt();
     report.lead_rms_mm = (report.lead_rms_mm / report.available_ankles as f64).sqrt();
+    report.damped_rms_mm = (report.damped_rms_mm / report.available_ankles as f64).sqrt();
     let r = &mut report.reversal;
     if r.paired_ankles > 0 {
         r.rms_mm = (r.rms_mm / r.paired_ankles as f64).sqrt();
         r.lead_rms_mm = (r.lead_rms_mm / r.paired_ankles as f64).sqrt();
+        r.damped_rms_mm = (r.damped_rms_mm / r.paired_ankles as f64).sqrt();
     }
     report.strict_available_fraction = strict_count as f64 / report.scored_ankles as f64;
     report.strict_rms_mm = (report.strict_rms_mm / strict_count as f64).sqrt();
@@ -294,14 +337,34 @@ fn seeded_loss_is_repeatable_and_exposes_transit_age() -> Result<()> {
     let sharp = &a.sharp_reversals[0].reversal;
     assert!(sharp.lead_rms_mm > sharp.rms_mm);
     assert!(sharp.lead_peak_mm > sharp.peak_mm);
+    assert!(sharp.damped_rms_mm < sharp.rms_mm);
+    assert!(sharp.damped_peak_mm < sharp.peak_mm);
+    assert!(clean.damped_receipts > 0 && clean.damped_rms_mm < clean.rms_mm);
+    // A smaller RMS can conceal a worse outage peak.
+    assert!(a.profiles[1].damped_peak_mm > a.profiles[1].peak_mm);
     assert_eq!(a.profiles[1].worst_recovery_ms, 10);
     assert_eq!(a.profiles[2].random_drops, 0);
-    for (regular, sharp) in [clean, &a.profiles[2]].into_iter().zip(&a.sharp_reversals) {
+    assert_eq!(a.sharp_reversals.len(), 4);
+    for (i, sharp) in [0, 2, 3, 8].into_iter().zip(&a.sharp_reversals) {
+        let regular = &a.profiles[i];
         assert_eq!(regular.delay_max_ms, sharp.delay_max_ms);
+        assert_eq!(regular.loss_percent, sharp.loss_percent);
+        assert_eq!(regular.blackout, sharp.blackout);
+        assert_eq!(regular.random_drops, sharp.random_drops);
+        assert_eq!(regular.blackout_drops, sharp.blackout_drops);
+        assert_eq!(regular.rejected_duplicate, sharp.rejected_duplicate);
         assert_eq!(regular.rejected_late, sharp.rejected_late);
         assert_eq!(regular.available_ankles, sharp.available_ankles);
-        assert_eq!(regular.reversal.paired_ankles, 100);
-        assert_eq!(sharp.reversal.paired_ankles, 100);
+        assert_eq!(regular.reversal.paired_ankles, sharp.reversal.paired_ankles);
+        assert!(sharp.reversal.paired_ankles > 0);
+        if sharp.loss_percent == 0 {
+            assert_eq!(sharp.reversal.paired_ankles, 100);
+        }
+        if sharp.delay_max_ms > 0 {
+            assert_eq!(sharp.damped_receipts, 0);
+            assert_eq!(sharp.damped_rms_mm, sharp.rms_mm);
+            assert_eq!(sharp.reversal.damped_peak_mm, sharp.reversal.peak_mm);
+        }
         assert!(sharp.reversal.peak_mm > regular.reversal.peak_mm);
     }
     assert_eq!(a.profiles[3].rejected_late, 0);

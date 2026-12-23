@@ -193,3 +193,9 @@ Final workspace runs passed 93 debug and 83 release tests. The opt-in CMU corpus
 The [expanded motion corpus](pose-validation.md#axis-continuity-and-adaptive-flexion) isolates a paired rotation reversal in two clips from the same subject. The [mounting experiments](mount-validation.md) show that gradual shin rotation on a strap can match actual knee motion exactly. [Additional rotation prediction](network-validation.md#causal-rotation-lead-offline-only) increased peak error during a sharp delayed reversal. These comparisons are offline only.
 
 Debug: 92 workspace tests passed plus three opt-in tests run separately (both CMU groups and the 60-cycle prediction comparison). All ten CLI tests failed launching the application due to Windows Application Control. Release: the protocol test passed; the application and CLI test harnesses were blocked. The bridge library, wire and server targets were blocked in both profiles. Formatting and strict release Clippy passed. No hardware, live VR software or security policy changes.
+
+## Six-board replay and combined faults
+
+[Motion replay](pose-validation.md#six-board-motion-replay) now covers 27 distinct clips with matched fault trials. Sharing knee extension improved ankle results on subject 141 at the cost of knee accuracy. [Repeated neutral holds](mount-validation.md#competing-diagnostic-confirmed-repeat-of-neutral) exposed inconsistencies but could not identify their cause. [Damping](network-validation.md#conservative-damping-offline-only) reduced clean sharp-turn error and slightly increased blackout peak error. All three experiments remain offline.
+
+Workspace runs with `--include-ignored` passed 104 application tests and one protocol test in both profiles, plus ten debug CLI tests. Windows Application Control (4551) blocked the bridge library, wire and server targets in both profiles and the release CLI harness. Formatting and strict release Clippy passed.
