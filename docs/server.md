@@ -1,0 +1,63 @@
+# Phase 2: standalone server
+
+## Running and assigning trackers
+
+Close SlimeVR Server before using port 6969. Only enable the listener on a trusted private network. Incoming tracker discovery is unauthenticated. This project makes no firewall changes. No credentials or hardware changes are required.
+
+```powershell
+$app = ".\target\release\slime-next.exe"
+& $app serve --seconds 120 --capture captures/session-01.svr
+& $app replay captures/session-01.svr
+& $app evaluate captures/session-01.svr
+```
+
+Start trackers after `serve`. Confirm board IDs by turning on one board at a time. When the server stops, use the actual board and sensor numbers from your dashboard:
+
+```powershell
+& $app assign 1 0 chest
+& $app assign 2 0 left_thigh
+& $app assign 2 0 -
+& $app serve --seconds 60 --json
+```
+
+The third command clears the second assignment. Labels are user-supplied, unique, and separate from official SlimeVR settings. Use `--state <directory>` on both commands for a separate registry. `devices.json` stores up to 64 MACs in board-number order plus sensor roles. Slots persist across restart and IP or port changes. Back up the file before manual changes. The server locks its registry, rejects invalid JSON and updates by renaming a temporary file. Choose a fresh directory for an isolated test. Avoid sharing the registry. The first discovery of each MAC queues a save; wait for the dashboard before stopping.
+
+Omit `--seconds` to run until interrupted. Ctrl+C can terminate buffered writes; use a finite duration with `--capture`. The recording path must be new. `--bind 127.0.0.1:0` confines testing to this PC and chooses an unused port. `--publish 6970` optionally sends one JSON `Snapshot` per board with sensors per tick to `127.0.0.1:6970`. This includes `board`, monotonic `us`, `online`, battery, signal, RTT, stats and `poses`. A pose carries sensor ID, status, age, confidence, estimated rate, jitter and XYZW in device coordinates. Only `live` has a non-null orientation. Consumers must also expire old snapshots if the stream stops. Dashboard `--json` contains the `roles` lookup under keys such as `1:0`. Pose output is local UDP, best effort, with no SteamVR bridge.
+
+## Implementation and thresholds
+
+- `protocol.rs` decodes types 3, 10, 12, 15, 17, 19, 22, 23, 100 and 101 for the server. The v0.7.4 handshake uses a fixed zero and leaves the first real sequence free to start at zero. Require a nonzero, non-broadcast six-byte hardware ID. The recorder-only command still accepts anonymous devices. Handshake resets sensor state and replaces a previous endpoint; delayed data from the old endpoint is ignored. Like other unauthenticated discovery protocols, a spoofed handshake can disturb a session.
+- `server.rs` handles UDP receive on its own thread, with heartbeat and matching 32-bit ping echoes roughly every 500 ms. RTT is measured round trip. Echoes do not advance tracker sequence counters. `online` requires an accepted board datagram within one second. A new handshake allows reboot numbering. A late or duplicate rotation cannot advance liveness or overwrite an orientation.
+- `tracking.rs` owns one latest value per sensor. The publisher targets 2 ms ticks, skipping missed ticks. Each new pending rotation replaces its predecessor; `coalesced` counts replacements. A gap over 50 ms triggers a two-millisecond quiet wait capped at six milliseconds from the first returning sample. A pose becomes `stale` after 100 ms. A sensor error clears its last value. These conservative thresholds are experimental: stationary firmware can suppress updates, so stale data alone cannot establish a freeze.
+- Rate and jitter use exponential averages of intervals from 1–50 ms. Confidence decays with arrival age and jitter. It describes freshness only. There is no tracker sample clock in normal type 17 packets. Host receive time cannot establish original sample age, absolute clock synchronization or one-way latency.
+- A short shared-state lock protects ingestion and tick snapshots. Separate threads handle dashboard formatting, registry writes and optional capture. Capture capacity is 2,048 packets. Saturation drops recording data and increments `dropped_records` without blocking tracking. Dashboard counts `malformed` frames and UDP send failures. `ingress_p99_us` is the per-report 99th percentile of up to 100,000 timings from userspace receipt through ingestion, excluding ping echoes, network travel, socket backlog, tick wait and rendering.
+- `evaluate` advances the same sensor logic using recorded host times at virtual 500 Hz. `published` counts distinct updates selected, independent of repeated snapshots. Phase 1 recordings omit sensor status, battery and ping, so evaluation only models rotation delivery, sequence ordering and handshake resets.
+
+## Evidence from this PC
+
+Rust 1.100.1 MSVC release, December 23, 2026. The 12-test suite includes real loopback sockets, identity persistence after reversing connection order, port migration, RTT echo, stale expiry, recording, battery, multi-sensor publication, failed sensors and burst recovery.
+
+| Scenario | Observed |
+|---|---|
+| 24 loopback boards, 100 Hz each for 2.5 s | 6,000/6,000 rotations ingested and selected. Last reporting interval ~499.9 Hz, ingress p99 3 µs. No per-tick network export during this stress test. |
+| Six-board clean 60 s replay | 6,000 distinct updates per sensor |
+| Same input with 200 ms delivery stall | 5,980 per sensor. The 21 simultaneous samples became one current orientation, with 20 replacements and zero sequence holes. |
+| Every twentieth packet omitted | 5,700 selected and 300 sequence holes per board |
+| Sequence 1,3,2,3,4 | Both implementations accepted 1,3,4. Rust counted one forward hole, one late arrival and one duplicate. |
+
+### Offline reference benchmark
+
+The helper invokes only the official `UDPProtocolParser` and `UDPDevice`, with no connected tracker objects or server startup. Installed JAR SHA-256 `CE0BAF6C99AC77A20C2680A51DB2C93A30E9B51167B3C2D65F57FCB5D1C60DC1`. Both workloads use 36,000 big-endian type 17 identity rotations per run, ten warm-ups and 51 measured iterations. On this PC the official JVM parser and sequence check took median **0.991 ms**, p95 **1.413 ms** per batch; Rust decoding **plus** board/sensor state updates took median **1.631 ms**, p95 **1.679 ms**. The workloads differ in state handling and runtime. These results cannot rank complete servers or tracking accuracy.
+
+```powershell
+$jar = 'C:\Program Files (x86)\Steam\steamapps\common\SlimeVR\slimevr.jar'
+$jdk = 'C:\Program Files\Unity\Hub\Editor\6000.7.1f1\Editor\Data\PlaybackEngines\AndroidPlayer\OpenJDK'
+& "$jdk\bin\javac.exe" -proc:none -classpath $jar -d target tools/Reference.java
+& "$(Split-Path $jar)\jre\bin\java.exe" -classpath "target;$jar" Reference
+.\target\release\slime-next.exe wire-bench
+.\dev.cmd test --release --locked -- --nocapture
+```
+
+### Remaining validation
+
+No physical tracker session was run. Confirm stationary suppression, sensor count, sustained motion, reconnects and behavior on the actual Wi-Fi network using the [recording protocol](validation.md). Repeat with the installed server separately and synchronized motion references. An eight-hour soak, CPU/memory targets, absolute end-to-end latency and improvements in VRChat remain unverified. No prediction, pose solver, calibration or SteamVR output is included.

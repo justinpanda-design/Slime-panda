@@ -4,6 +4,28 @@ use serde::{Deserialize, Serialize};
 
 pub type Quat = [f64; 4]; // xyzw
 
+#[derive(Default, Debug)]
+pub struct Metadata {
+    pub battery_percent: Option<f32>,
+    pub sensors: Vec<(u8, u8)>,
+    pub ping: Option<u32>,
+    pub features: bool,
+}
+
+// Only used after successful handshake decoding. Keep identifiers out of recordings.
+pub fn identity(b: &[u8]) -> Result<String> {
+    let offset = 41
+        + usize::from(
+            *b.get(40)
+                .ok_or_else(|| anyhow::anyhow!("missing firmware length"))?,
+        );
+    let mac = b
+        .get(offset..offset + 6)
+        .ok_or_else(|| anyhow::anyhow!("missing MAC"))?;
+    ensure!(mac != [0; 6] && mac != [255; 6], "invalid MAC");
+    Ok(mac.iter().map(|x| format!("{x:02x}")).collect())
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct Packet {
     pub us: u64,
@@ -30,6 +52,11 @@ fn field<const N: usize>(b: &[u8]) -> Result<[u8; N]> {
 }
 
 pub fn decode(b: &[u8], us: u64, board: u16) -> Result<Packet> {
+    Ok(frame(b, us, board)?.0)
+}
+
+pub fn frame(b: &[u8], us: u64, board: u16) -> Result<(Packet, Metadata)> {
+    let mut meta = Metadata::default();
     let kind = u32::from_be_bytes(field(b)?);
     let seq = u64::from_be_bytes(field(&b[4..])?);
     let mut p = Packet {
@@ -58,22 +85,34 @@ pub fn decode(b: &[u8], us: u64, board: u16) -> Result<Packet> {
             } else {
                 u32::from_be_bytes(field(inner)?)
             };
-            sample(&mut p, id, &inner[id_len..])?;
+            ensure!(id != 3, "nested handshake");
+            sample(&mut p, &mut meta, id, &inner[id_len..])?;
             data = &data[prefix + size..];
         }
     } else {
-        sample(&mut p, kind, data)?;
+        sample(&mut p, &mut meta, kind, data)?;
     }
-    Ok(p)
+    Ok((p, meta))
 }
 
-fn sample(p: &mut Packet, id: u32, b: &[u8]) -> Result<()> {
+fn sample(p: &mut Packet, meta: &mut Metadata, id: u32, b: &[u8]) -> Result<()> {
     match id {
         3 => ensure!(
             b.len() >= 29 && b.len() >= 29 + b[28] as usize + 6,
             "short handshake"
         ),
-        15 => ensure!(b.len() >= 2, "short sensor info"),
+        10 => meta.ping = Some(u32::from_be_bytes(field(b)?)),
+        12 => {
+            let level = f32::from_be_bytes(field(if b.len() >= 8 { &b[4..] } else { b })?);
+            if (0.0..=1.0).contains(&level) {
+                meta.battery_percent = Some(level * 100.);
+            }
+        }
+        15 => {
+            ensure!(b.len() >= 2, "short sensor info");
+            meta.sensors.push((b[0], b[1]));
+        }
+        22 => meta.features = true,
         17 => {
             ensure!(b.len() >= 19, "short rotation");
             if b[1] == 1 {

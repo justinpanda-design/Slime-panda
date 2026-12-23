@@ -65,6 +65,8 @@ pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
                     s.last = None;
                 }
             }
+            // Firmware uses an override for discovery; normal numbering starts at zero.
+            continue;
         }
         if let Some((seq, us)) = b.last {
             b.max_gap_us = b.max_gap_us.max(p.us - us);

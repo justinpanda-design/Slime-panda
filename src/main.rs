@@ -1,5 +1,8 @@
 mod protocol;
+mod registry;
 mod report;
+mod server;
+mod tracking;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use protocol::{Packet, Quat};
@@ -15,7 +18,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "SlimeVR Next | offline diagnostics and standalone UDP recording"
+    about = "SlimeVR Next | real-time tracker server and diagnostics"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -23,6 +26,20 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Run the tracker server on a trusted private network. Close SlimeVR first.
+    Serve(server::Options),
+    /// Set a saved sensor role while the server is stopped. Use '-' to clear it.
+    Assign {
+        board: u16,
+        sensor: u8,
+        role: String,
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
+    /// Run the live tracking engine on a recording at virtual 500 Hz
+    Evaluate { input: PathBuf },
+    /// Offline type-17 decoding and sequence benchmark, matching tools/Reference.java
+    WireBench,
     /// Standalone tracker endpoint. Close SlimeVR Server first. Use a trusted private LAN.
     Record {
         output: PathBuf,
@@ -235,6 +252,21 @@ fn loopback_tracker() {
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::WireBench => tracking::wire_bench()?,
+        Command::Serve(opts) => server::run(opts)?,
+        Command::Assign {
+            board,
+            sensor,
+            role,
+            state,
+        } => registry::assign(state, board, sensor, role)?,
+        Command::Evaluate { input } => {
+            let (_, packets) = load(&input)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&tracking::evaluate(&packets))?
+            );
+        }
         Command::Record {
             bind,
             seconds,

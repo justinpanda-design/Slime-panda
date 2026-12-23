@@ -1,0 +1,338 @@
+//! Clock-independent tracker state shared between the UDP server and replay.
+use crate::protocol::{Metadata, Packet, Quat};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+pub const TICK: u64 = 2_000;
+pub const TIMEOUT: u64 = 1_000_000;
+const STALE: u64 = 100_000;
+
+#[derive(Default)]
+struct Sensor {
+    status: Option<u8>,
+    latest: Option<(u64, Quat)>,
+    pending: bool,
+    recovery_start: Option<u64>,
+    interval: f64,
+    jitter: f64,
+}
+
+#[derive(Default, Serialize, Clone)]
+pub struct Stats {
+    pub accepted: u64,
+    pub holes: u64,
+    pub duplicate: u64,
+    pub late: u64,
+    pub rotations: u64,
+    pub coalesced: u64,
+    pub published: u64,
+    pub expired: u64,
+    pub gaps: u64,
+    pub reconnects: u64,
+}
+
+#[derive(Default)]
+pub struct Board {
+    pub stats: Stats,
+    pub last_us: Option<u64>,
+    high: Option<u64>,
+    battery: Option<f32>,
+    signal: Option<i8>,
+    pub rtt_us: Option<u64>,
+    sensors: BTreeMap<u8, Sensor>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Pose {
+    pub sensor: u8,
+    pub status: &'static str,
+    pub age_us: Option<u64>,
+    pub xyzw: Option<Quat>,
+    pub confidence: f64,
+    pub hz: f64,
+    pub jitter_us: f64,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    pub board: u16,
+    pub us: u64,
+    pub online: bool,
+    pub battery_pct: Option<f32>,
+    pub rssi_dbm: Option<i8>,
+    pub rtt_us: Option<u64>,
+    pub poses: Vec<Pose>,
+    pub stats: Stats,
+}
+
+impl Board {
+    pub fn online(&self, now: u64) -> bool {
+        self.last_us
+            .is_some_and(|t| now.saturating_sub(t) < TIMEOUT)
+    }
+    pub fn ingest(&mut self, p: &Packet, meta: &Metadata) -> bool {
+        if p.kind == 3 {
+            if self.last_us.is_some() {
+                self.stats.reconnects += 1;
+            }
+            self.sensors.clear();
+            self.rtt_us = None;
+            self.signal = None;
+            self.battery = None;
+            self.high = None;
+        } else if let Some(prev) = self.high {
+            if p.seq <= prev {
+                if p.seq == prev {
+                    self.stats.duplicate += 1;
+                } else {
+                    self.stats.late += 1;
+                }
+                return false;
+            }
+            self.stats.holes = self.stats.holes.saturating_add(p.seq - prev - 1);
+        }
+        // The discovery packet uses an override, not the regular counter.
+        self.high = (p.kind != 3).then_some(p.seq);
+        self.last_us = Some(p.us);
+        self.stats.accepted += 1;
+        self.signal = p.rssi.or(self.signal);
+        self.battery = meta.battery_percent.or(self.battery);
+        for &(id, status) in &meta.sensors {
+            let sensor = self.sensors.entry(id).or_default();
+            if status != 1 {
+                *sensor = Sensor::default();
+            }
+            sensor.status = Some(status);
+        }
+        for &(id, q) in &p.rotations {
+            let s = self.sensors.entry(id).or_default();
+            if s.status.is_some_and(|v| v != 1) {
+                continue;
+            }
+            self.stats.rotations += 1;
+            if let Some((last, _)) = s.latest {
+                let dt = p.us.saturating_sub(last);
+                if dt > 50_000 {
+                    s.recovery_start = Some(p.us);
+                    self.stats.gaps += 1;
+                }
+                // Don't learn the normal rate from a stall or a batch of queued frames.
+                if (1_000..=50_000).contains(&dt) {
+                    if s.interval == 0. {
+                        s.interval = dt as f64;
+                    }
+                    let change = dt as f64 - s.interval;
+                    s.interval += change / 8.;
+                    s.jitter += (change.abs() - s.jitter) / 16.;
+                }
+            }
+            if s.pending {
+                self.stats.coalesced += 1;
+            }
+            s.latest = Some((p.us, q));
+            s.pending = true;
+        }
+        true
+    }
+    pub fn snapshot(&mut self, board: u16, now: u64) -> Snapshot {
+        let online = self.online(now);
+        let mut poses = Vec::with_capacity(self.sensors.len());
+        for (&sensor, s) in &mut self.sensors {
+            let age = s.latest.map(|(t, _)| now.saturating_sub(t));
+            let elapsed = age.unwrap_or(u64::MAX);
+            // Wait for a short quiet interval after a stall so a burst can collapse.
+            let status = if !online {
+                "offline"
+            } else if s.status.is_some_and(|v| v != 1) {
+                "sensor_error"
+            } else if age.is_none() {
+                "waiting"
+            } else if elapsed >= STALE {
+                "stale"
+            } else if s
+                .recovery_start
+                .is_some_and(|t| now.saturating_sub(t) < 3 * TICK)
+                && elapsed < TICK
+            {
+                "recovering"
+            } else {
+                "live"
+            };
+            let valid = status == "live";
+            if s.pending && status != "recovering" {
+                if valid {
+                    self.stats.published += 1;
+                } else {
+                    self.stats.expired += 1;
+                }
+                s.pending = false;
+                s.recovery_start = None;
+            }
+            let hz = if valid && s.interval > 0. {
+                1e6 / s.interval
+            } else {
+                0.
+            };
+            let confidence = if valid {
+                let grace = (s.interval * 1.5).clamp(15_000., 75_000.);
+                ((STALE - elapsed) as f64 / (STALE as f64 - grace)).min(1.)
+                    / (1. + s.jitter / 10_000.)
+            } else {
+                0.
+            };
+            poses.push(Pose {
+                sensor,
+                status,
+                age_us: age,
+                xyzw: s.latest.filter(|_| valid).map(|(_, q)| q),
+                confidence,
+                hz,
+                jitter_us: s.jitter,
+            });
+        }
+        Snapshot {
+            board,
+            us: now,
+            online,
+            battery_pct: self.battery,
+            rssi_dbm: self.signal,
+            rtt_us: self.rtt_us,
+            poses,
+            stats: self.stats.clone(),
+        }
+    }
+}
+
+pub fn evaluate(packets: &[Packet]) -> BTreeMap<u16, Stats> {
+    let mut boards = BTreeMap::<u16, Board>::new();
+    let mut next = 0;
+    for p in packets {
+        if p.us >= next {
+            // No need to iterate ticks in empty stretches of the file.
+            for (&id, b) in &mut boards {
+                b.snapshot(id, next);
+                if p.us >= next.saturating_add(TICK) {
+                    b.snapshot(id, next.saturating_add(TICK));
+                }
+            }
+            next = (p.us / TICK + 1).saturating_mul(TICK);
+        }
+        boards
+            .entry(p.board)
+            .or_default()
+            .ingest(p, &Metadata::default());
+    }
+    boards
+        .into_iter()
+        .map(|(id, mut b)| {
+            b.snapshot(id, next.saturating_add(TICK));
+            (id, b.stats)
+        })
+        .collect()
+}
+
+pub fn wire_bench() -> anyhow::Result<()> {
+    use std::{hint::black_box, time::Instant};
+    let mut frame = [0; 31];
+    frame[3] = 17;
+    frame[13] = 1;
+    frame[26..30].copy_from_slice(&1f32.to_be_bytes());
+    let mut board = Board::default();
+    let mut ns = vec![];
+    let mut seq = 0u64;
+    for run in 0..61 {
+        let start = Instant::now();
+        for _ in 0..36_000 {
+            seq += 1;
+            frame[4..12].copy_from_slice(&seq.to_be_bytes());
+            let (p, meta) = crate::protocol::frame(black_box(&frame), seq * 10000, 1)?;
+            anyhow::ensure!(
+                board.ingest(&p, &meta) && p.rotations.len() == 1,
+                "fixture rejected"
+            );
+        }
+        if run >= 10 {
+            ns.push(start.elapsed().as_nanos());
+        }
+        black_box(&board);
+    }
+    ns.sort_unstable();
+    let mut check = Board::default();
+    for id in [1u64, 3, 2, 3, 4] {
+        frame[4..12].copy_from_slice(&id.to_be_bytes());
+        let (p, m) = crate::protocol::frame(&frame, 0, 1)?;
+        check.ingest(&p, &m);
+    }
+    println!(
+        "{}",
+        serde_json::json!({"frames":36000,"median_ns":ns[25],"p95_ns":ns[48],"sequence_fixture":check.stats})
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn packet(us: u64, seq: u64) -> Packet {
+        Packet {
+            us,
+            board: 1,
+            seq,
+            kind: 17,
+            rotations: vec![(0, [0., 0., 0., 1.])],
+            rssi: None,
+        }
+    }
+    #[test]
+    fn stall_and_ordering() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        b.ingest(&packet(0, 1), &m);
+        assert_eq!(b.snapshot(1, 2000).poses[0].status, "live");
+        assert_eq!(b.snapshot(1, 110000).poses[0].status, "stale");
+        assert!(b.ingest(&packet(200000, 3), &m));
+        assert!(!b.ingest(&packet(200001, 3), &m));
+        assert!(!b.ingest(&packet(200002, 2), &m));
+        assert_eq!(b.snapshot(1, 200003).poses[0].status, "recovering");
+        let mut newest = packet(200100, 4);
+        newest.rotations[0].1 = [1., 0., 0., 0.];
+        b.ingest(&newest, &m);
+        assert_eq!(b.snapshot(1, 204000).poses[0].xyzw, Some([1., 0., 0., 0.]));
+        assert_eq!(
+            (b.stats.holes, b.stats.coalesced, b.stats.published),
+            (1, 1, 2)
+        );
+        assert_eq!(b.snapshot(1, 1_300_000).poses[0].status, "offline");
+    }
+    #[test]
+    fn reset_and_sensor_failure() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        b.ingest(&packet(0, 42), &m);
+        let mut p = packet(10, 0);
+        p.kind = 3;
+        p.rotations.clear();
+        b.ingest(&p, &m);
+        assert!(b.snapshot(1, 11).poses.is_empty());
+        assert!(b.ingest(&packet(12, 0), &m));
+        assert!(!b.ingest(&packet(13, 0), &m));
+        let failed = Metadata {
+            sensors: vec![(0, 2)],
+            ..Default::default()
+        };
+        b.ingest(&packet(20, 2), &failed);
+        assert_eq!(b.snapshot(1, 22).poses[0].xyzw, None);
+    }
+    #[test]
+    fn continuous_burst_has_a_deadline() {
+        let mut board = Board::default();
+        let m = Metadata::default();
+        board.ingest(&packet(0, 1), &m);
+        for i in 0..=6 {
+            let us = 200_000 + i * 1_000;
+            board.ingest(&packet(us, i + 2), &m);
+            let s = board.snapshot(1, us);
+            assert_eq!(s.poses[0].status, if i < 6 { "recovering" } else { "live" });
+        }
+    }
+}

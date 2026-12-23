@@ -1,9 +1,20 @@
-# SlimeVR Next — Rust diagnostics
+# SlimeVR Next — Rust tracker server 0.2.0
 
-Independent Windows prototype. Phase 0 review and phase 1 measurement tools. This program produces recordings and reports. It does not output SteamVR poses, write tracker settings or flash firmware.
+Independent Windows prototype. Receives SlimeVR tracker data, publishes latest orientations, records and replays motion. SteamVR output and skeletal solving are future phases. This program does not write tracker settings or flash firmware.
 
 - [Upstream audit and hardware compatibility](docs/audit.md)
 - [Architecture, measurements and next experiments](docs/validation.md)
+- [Phase 2 server, protocol, testing and limits](docs/server.md)
+
+## Real-time server
+
+Use a trusted private LAN with the official SlimeVR server closed. Start this first, then turn on the trackers. The terminal shows updates once per second. This is a standalone test outside VRChat. For a clean recording shutdown, let `--seconds` expire.
+
+```powershell
+.\target\release\slime-next.exe serve --seconds 120 --capture captures/first-live.svr
+```
+
+`serve` listens for discovery on IPv4 UDP port 6969. It keeps a private MAC-to-board mapping and role labels in `%LOCALAPPDATA%\SlimeVR-Next\devices.json`. Keep that file private. Reopen the official server after the run. For offline use, skip this step entirely.
 
 ## Offline demo
 
@@ -13,6 +24,7 @@ From PowerShell in this directory:
 $app = ".\target\release\slime-next.exe"
 & $app replay captures/clean.svr
 & $app compare captures/clean.svr captures/stall.svr
+& $app evaluate captures/stall.svr
 & $app bench captures/clean.svr --runs 100
 ```
 
@@ -24,7 +36,7 @@ To regenerate the examples on a fresh checkout, build first, then run:
 & $app simulate captures/loss.svr --seconds 60 --drop-every 20 --noise-deg 2
 ```
 
-Files are created exclusively. Choose new filenames for additional runs. `play` streams JSON lines using the original interarrival schedule starting at the first packet. Windows scheduling and stdout backpressure may delay playback. Use `replay` for deterministic calculations independent of wall time. `compare` returns both full reports and candidate minus baseline differences; use matched board assignments, motion and duration. Board numbers are session-local.
+Files are created exclusively. Choose new filenames for additional runs. `play` streams JSON lines using the original interarrival schedule starting at the first packet. Windows scheduling and stdout backpressure may delay playback. Use `replay` for deterministic calculations independent of wall time and `evaluate` for the server's freshness rules. `compare` returns both full reports and candidate minus baseline differences; use matched board assignments, motion and duration. Board numbers are session-local with `record` and persistent with `serve`.
 
 ## Live recording
 
@@ -51,4 +63,4 @@ Tested on x64 Windows with stable Rust 1.100.1 MSVC and Visual Studio C++ tools.
 .\dev.cmd fmt --check
 ```
 
-All application logic and tests are Rust. The `.cmd` helper only locates build tools. No remote or license for distribution has been configured.
+All server logic and automated tests are Rust. The `.cmd` helper only locates build tools. `tools/Reference.java` is an optional offline comparison harness that calls the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.
