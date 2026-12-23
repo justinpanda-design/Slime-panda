@@ -40,6 +40,14 @@ The check scores both ankles on every squat tick. Horizontal error is distance i
 
 After the squat, the left shin skips packets from 2,800 through 2,990 ms. Its final observation at 2,790 ms expires at 2,890 ms. The first returning packet at 3,000 ms has zero confidence; the next timed sample restores eligibility at 3,010 ms. The check requires uninterrupted right ankle and waist eligibility. It evaluates estimated ankle positions internally. The bridge requires a separate foot measurement for foot tracker publication.
 
+### Alternating leg lifts
+
+`SlimePanda stance-check --stress` runs the same motion four times with fresh calibration: clean, noise only, drift only and combined. Each run starts upright for 600 ms and bends both knees to 30° over one second. The next 20 seconds contain ten alternating lifts starting on the left. A two-second squared sine pulse adds 40° forward thigh pitch and 15° backward shin pitch to the moving leg. Hip height stays fixed during scoring. The ideal headset follows the reference torso. This fixture isolates leg reconstruction; it omits balance shifts and headset noise.
+
+The noise runs use matching deterministic rotation vectors with each local component sampled uniformly within ±0.35° at 100 Hz, including calibration. Drift ramps linearly about world Y during scoring toward +2°, −1°, +5°, −5°, −3°, +3° for hip, chest, left thigh, right thigh, left shin and right shin respectively. These are synthetic stress inputs chosen for comparison. No ICM-45686 measurements informed their magnitudes.
+
+Each run scores 10,000 ticks against the clean reference. Planted ankle error measures horizontal displacement from its fixed point. Lifted ankle error measures 3D distance from the moving reference, including height. Both report RMS and peak in millimetres. Knee error is the largest absolute flexion error in degrees on the moving side. The reference advances at 500 Hz even between sensor updates, so filtering and prediction affect the clean score too.
+
 ## Optional loopback data channels
 
 ```powershell

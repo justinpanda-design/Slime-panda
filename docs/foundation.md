@@ -79,3 +79,18 @@ The release CLI completed 100 measured runs per command below, run separately. T
 Both transports received 21,426 bytes and sent 9,964 bytes normally or 8,554 under stress. Stress retained 234 positions, 42 coalesced poses, 78 blocked ticks and 10 ms simulated origin exposure. Live registration remains gated.
 
 Final workspace runs: 53 debug and 7 release tests passed. Application Control (4551) blocked bridge library, wire and server harnesses in both profiles, plus the release application unit harness. All six CLI tests passed in both profiles. Before tightening the stance test tolerances, all 15 bridge application tests passed separately in both profiles. The final release `stance-check` printed identical measurements. Formatting and strict release Clippy passed.
+
+## Phase 4 checkpoint: alternating leg lifts
+
+December 23, 2026, Windows x64 release `stance-check --stress`. Each [synthetic scenario](solver.md#alternating-leg-lifts) scored 10,000 ticks, five lifts per side. Values below are rounded to three decimals.
+
+| Inputs | Planted horizontal RMS / peak (mm) | Lifted 3D RMS / peak (mm) | Peak moving knee error (°) |
+|---|---:|---:|---:|
+| Clean | 0.045 / 0.395 | 1.516 / 2.353 | 0.475 |
+| Noise | 1.973 / 6.218 | 4.460 / 10.503 | 1.915 |
+| Yaw drift | 2.561 / 4.901 | 5.598 / 13.355 | 0.619 |
+| Both | 2.988 / 8.185 | 6.843 / 17.160 | 1.997 |
+
+For the chosen amplitudes, drift alone produced more lifted ankle RMS error than noise alone, while noise produced more peak knee error. These results establish a baseline for comparing future filter changes. Hardware performance and the relative importance of these effects on physical trackers remain unknown.
+
+Both profiles passed 55 tests each, including exact repeatability within each build and both CLI modes. Windows Application Control (4551) blocked the bridge library, wire and server test executables in each profile. Formatting and strict release Clippy passed.

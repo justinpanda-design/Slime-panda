@@ -40,7 +40,11 @@ fn command_groups_are_unique() {
 #[derive(Subcommand)]
 enum Command {
     /// Measure planted ankle estimates and shin dropout with six synthetic boards
-    StanceCheck,
+    StanceCheck {
+        /// Compare alternating leg lifts with noise and yaw drift
+        #[arg(long)]
+        stress: bool,
+    },
     /// Exercise an isolated protocol-2 peer, synthetic trackers and the body solver
     BridgeCheck {
         /// Exchange protocol bytes over private OS pipes with a worker thread
@@ -261,10 +265,14 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::StanceCheck => println!(
-            "{}",
-            serde_json::to_string_pretty(&bridge::stance::check()?)?
-        ),
+        Command::StanceCheck { stress } => {
+            let json = if stress {
+                serde_json::to_string_pretty(&bridge::stance::stress()?)?
+            } else {
+                serde_json::to_string_pretty(&bridge::stance::check()?)?
+            };
+            println!("{json}");
+        }
         Command::BridgeCheck {
             runs,
             stress,

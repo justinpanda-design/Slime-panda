@@ -8,6 +8,32 @@ fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_SlimePanda"))
 }
 #[test]
+fn stance_modes_report_distinct_motion() {
+    for stress in [false, true] {
+        let mut cmd = cli();
+        cmd.arg("stance-check");
+        if stress {
+            cmd.arg("--stress");
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if stress {
+            for name in ["clean", "noise", "drift", "combined"] {
+                assert_eq!(r[name]["ticks"], 10_000);
+                assert!(r[name]["lifted_ankle_3d_rms_mm"].is_number());
+            }
+        } else {
+            assert_eq!(r["squat_ticks"], 1000);
+            assert_eq!(r["left_recovery_ms"], 10);
+        }
+    }
+}
+#[test]
 fn offline_driver_round_trip() {
     let out = cli().arg("bridge-check").output().unwrap();
     assert!(
