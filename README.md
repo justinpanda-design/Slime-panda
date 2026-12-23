@@ -72,11 +72,14 @@ Files are created exclusively. Choose new filenames for additional runs. `play` 
 
 ## Live recording
 
+For the [two-minute baseline](docs/validation.md#six-board-baseline), follow the timed sequence below: 20 seconds warmup, 20 still, 40 turning, 20 stepping and 20 still in the original pose. `baseline` reads an existing recording locally and prints JSON.
+
 `record` temporarily acts as the tracker endpoint. It sends handshake, sensor acknowledgement, bundle capability and keepalive replies. Use it only on a trusted private LAN, outside a VR session. Close the official SlimeVR server first and leave SteamVR off. Start recording before turning on the trackers:
 
 ```powershell
 $file = "captures/session-$(Get-Date -Format yyyyMMdd-HHmmss).svr"
 & $app record $file --seconds 120
+& $app baseline $file
 & $app replay $file
 ```
 

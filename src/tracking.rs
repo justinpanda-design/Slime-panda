@@ -68,6 +68,11 @@ pub struct Snapshot {
 }
 
 impl Board {
+    pub(crate) fn sensor_enabled(&self, id: u8) -> bool {
+        self.sensors
+            .get(&id)
+            .is_some_and(|s| s.status.is_none_or(|status| status == 1))
+    }
     pub fn online(&self, now: u64) -> bool {
         self.last_us
             .is_some_and(|t| now.saturating_sub(t) < TIMEOUT)

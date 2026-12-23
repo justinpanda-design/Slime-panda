@@ -8,6 +8,36 @@ fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_SlimePanda"))
 }
 #[test]
+fn baseline_identifies_short_capture_and_recorder_drops() {
+    let path = file("baseline");
+    let data = concat!(
+        "SVN2 sine\n",
+        r#"{"us":20000000,"board":1,"seq":1,"kind":17,"rotations":[[0,[0,0,0,1]]],"rssi":null}"#,
+        "\nEND 2\n"
+    );
+    fs::write(&path, data).unwrap();
+    let result = cli().arg("baseline").arg(&path).output();
+    fs::remove_file(path).unwrap();
+    let out = result.unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["synthetic"], true);
+    assert_eq!(r["recorder_drops"], 2);
+    assert_eq!(r["six_board_coverage"], false);
+    let sensor = &r["sensors"]["1:0"];
+    assert_eq!(sensor["phases"]["initial_still"]["samples"], 1);
+    assert_eq!(
+        sensor["phases"]["final_still"]["max_silence_us"],
+        20_000_000
+    );
+    assert!(sensor["return_angle_deg"].is_null());
+}
+
+#[test]
 fn stance_modes_report_distinct_motion() {
     for stress in [false, true] {
         let mut cmd = cli();

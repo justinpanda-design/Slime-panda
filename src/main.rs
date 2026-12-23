@@ -1,3 +1,4 @@
+mod baseline;
 mod body;
 mod bridge;
 mod motion;
@@ -73,6 +74,8 @@ enum Command {
     },
     /// Run the live tracking engine on a recording at virtual 500 Hz
     Evaluate { input: PathBuf },
+    /// Score the first 120 seconds of a six-board validation recording
+    Baseline { input: PathBuf },
     /// Offline type-17 decoding and sequence benchmark, matching tools/Reference.java
     WireBench,
     /// Standalone tracker endpoint. Close SlimeVR Server first. Use a trusted private LAN.
@@ -301,6 +304,13 @@ fn main() -> Result<()> {
             role,
             state,
         } => registry::assign(state, board, sensor, role)?,
+        Command::Baseline { input } => {
+            let capture = recording::load_capture(&input)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&baseline::analyze(&capture))?
+            );
+        }
         Command::Evaluate { input } => {
             let (_, packets) = load(&input)?;
             println!(

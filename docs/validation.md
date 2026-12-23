@@ -38,6 +38,24 @@ The stall and clean runs both averaged 100 Hz with 10 ms p95 intervals. Only the
 
 After one warm-up, 100 in-memory analyses of the 36,000-packet clean input took a median **3.416 ms per entire recording**, p95 **5.008 ms**, median **94.9 ns per datagram**. This includes reference math and report construction; excludes UDP receive, disk, JSON parsing/printing, pose solving and rendering. It is unsuitable for estimating motion-to-photon latency. Repeat on an idle system when comparing revisions.
 
+## Six-board baseline
+
+Run `SlimePanda baseline captures/session.svr` on a completed recording. The command reads locally and prints JSON. It uses host receipt time from capture start, including any delay before the first packet. It scores only the first 120 seconds. A short recording still produces a report, with missing time counted as silence.
+
+| Seconds | Phase | Action |
+|---|---|---|
+| 0–20 | `warmup` | Allow all trackers to connect and settle. |
+| 20–40 | `initial_still` | Hold a comfortable neutral stance facing a fixed reference. |
+| 40–80 | `turns` | Repeat comfortable turns in both directions. |
+| 80–100 | `steps` | Step in place and return to the original stance before 100 s. |
+| 100–120 | `final_still` | Hold the same stance and heading. |
+
+Intervals include their start and exclude their end. Look at `boards_seen`, `boards_covered` and the per-sensor keys first. `six_board_coverage` requires at least six distinct board numbers with one continuous sensor each. A second sensor cannot substitute for a missing board. A board handshake after earlier traffic disqualifies that board, even during warmup. Sensor faults after warmup disqualify the affected sensor. Pings, late and duplicate sequences and rotations from disabled sensors do not contribute samples.
+
+Each phase reports the longest silence including its leading and trailing edges. `covered` requires less than 100 ms of silence at a time. `max_scored_silence_us` applies the same check continuously from 20 to 120 seconds, including gaps across phase boundaries. `rms_step_deg` uses successive angles within each phase separated by 1–50,000 µs. `max_from_first_deg` is the greatest angular displacement from the phase's first sample. These statistics reflect both motion and noise.
+
+`return_angle_deg` compares sign-aligned normalized mean orientations in the two still intervals. It requires a continuous sensor, at least two samples in each hold, no movement over 5° from either hold's first orientation within that hold, and a known zero recorder drop count. Otherwise the value is `null`, including for SVN1 files. This is full 3D orientation change. A different stance or shifted mount can change it independently of sensor drift. `six_board_coverage` alone cannot verify the movement protocol, physical board identities or recording integrity. Check `synthetic`, `recorder_drops` and `still_holds` before interpreting results.
+
 ## Validation gates and roadmap
 
 1. **Physical baseline pending.** Confirm six boards send normal rotations, note any extensions, test rest and continuous movement separately. Record 120 seconds including 20 s warmup, 20 s still, 40 s repeated turns, 20 s stepping and 20 s still. Log visible symptoms and elapsed seconds externally. Repeat three times. Compare simultaneous board gaps with per-sensor gaps, high-water sequence counters and the RSSI timeline. A recorder-only session cannot reproduce a SteamVR-only freeze.

@@ -124,3 +124,9 @@ December 23, 2026. [Offline method](solver.md#contact-estimate-and-stabilization
 | Both | 9,918 | 11.27 | 2.714 → 2.564 | 6.752 → 6.758 |
 
 Keep corrections diagnostic-only: clean support and all lifted RMS scores worsened, and the four extra noise sequences included contact at up to 12.51 mm of lift. Tests also cover stale shin recovery, a 0.2 m/s slide, invalid points, time discontinuities and the correction bound. Both profiles ran 60 passing tests each, including all application and CLI tests. Windows Application Control (4551) blocked the bridge library, wire and server test executables in each profile. Formatting and strict release Clippy passed.
+
+## Offline physical baseline tooling
+
+The [baseline command](validation.md#six-board-baseline) processes existing captures. A 120-second `simulate` run supplied 72,000 synthetic packets. The release CLI found six continuous boards and zero recorder drops. All six stillness checks failed as expected for continuously moving sine inputs, and all six return angles were null. Tests also cover known orientation changes, quaternion sign flips, short recordings, cross-phase outages, brief faults, missing extensions, duplicate sequences, restarts and recorder drops.
+
+Final debug and release runs passed 65 tests each. Windows Application Control (4551) blocked the bridge library, wire and server harnesses in both profiles. Formatting and strict release Clippy passed. No physical motion was recorded or analyzed.
