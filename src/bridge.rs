@@ -11,6 +11,7 @@ use panda_bridge::{Device, Event, Position, Status, VERSION, Version, receive, s
 use serde::Serialize;
 use std::io::Write;
 mod pipes;
+pub(crate) mod soak;
 pub(crate) mod stance;
 mod transport;
 use transport::Writer;

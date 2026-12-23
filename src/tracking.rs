@@ -90,6 +90,7 @@ impl Board {
             if self.last_us.is_some() {
                 self.stats.reconnects += 1;
             }
+            self.stats.expired += self.sensors.values().filter(|s| s.pending).count() as u64;
             self.sensors.clear();
             self.rtt_us = None;
             self.signal = None;
@@ -115,6 +116,7 @@ impl Board {
         for &(id, status) in &meta.sensors {
             let sensor = self.sensors.entry(id).or_default();
             if status != 1 {
+                self.stats.expired += u64::from(sensor.pending);
                 *sensor = Sensor::default();
             }
             sensor.status = Some(status);

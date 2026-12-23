@@ -38,6 +38,25 @@ fn baseline_identifies_short_capture_and_recorder_drops() {
 }
 
 #[test]
+fn soak_reports_repeated_fault_recovery() {
+    let out = cli()
+        .args(["soak-check", "--cycles", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["ticks"], 10_000);
+    assert_eq!(r["invalidations"], 6);
+    assert_eq!(r["duplicates"], 2);
+    assert_eq!(r["expired"], 4);
+    assert!(r["tick_max_ns"].is_number());
+}
+
+#[test]
 fn stance_modes_report_distinct_motion() {
     for stress in [false, true] {
         let mut cmd = cli();

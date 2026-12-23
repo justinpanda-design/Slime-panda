@@ -41,8 +41,12 @@ hr{border:0;border-top:1px solid var(--line);margin:22px 0}
 .bar div{width:0;background:var(--bamboo);height:100%}
 @media(prefers-reduced-motion:no-preference){.bar div{transition:width .08s}}
 #hint{line-height:1.55;font-size:13px;margin-bottom:0}
-#inputs{font-size:13px;text-transform:capitalize}
-#inputs span:last-child{color:var(--bamboo);font:12px Consolas,monospace}
+#inputs{font-size:13px}
+#inputs .row{gap:6px}
+#inputs span:first-child{text-transform:capitalize}
+#inputs span:last-child{color:var(--bamboo);font:12px Consolas,monospace;text-align:right}
+#inputs .issue span:last-child{color:var(--lavender);font-weight:bold}
+#fault{width:100%;margin-top:10px}
 footer{border-top:1px solid var(--line)}
 #play{width:80px;background:var(--bamboo);border:0;color:var(--paper);font-weight:600}
 input{flex:1;min-width:40px;height:32px;accent-color:var(--bamboo)}
@@ -90,8 +94,10 @@ input{flex:1;min-width:40px;height:32px;accent-color:var(--bamboo)}
 <hr>
 <h2>Knee flexion</h2><div class="metrics"><div><div class="metric" id="left">—</div><small>LEFT</small></div><div><div class="metric" id="right">—</div><small>RIGHT</small></div></div>
 <hr>
-<div class="row"><h2>Sensor confidence</h2><small id="count"></small></div>
+<div class="row"><h2>Sensor inputs</h2><small id="count"></small></div>
+<small>Age · confidence</small>
 <div id="inputs"></div>
+<button id="fault" hidden>Next input issue</button>
 </aside>
 </main>
 <footer>
@@ -168,12 +174,18 @@ function show(f){
  const percent=Math.round((f?.progress||0)*100)+'%';
  $('bar').style.width=percent;$('progress').textContent=percent;
  $('hint').textContent=!f?'Waiting for the local server.':state==='lost'?'No fresh orientations. Check the tracker connection.':!f.joints.head?'Stand straight with feet forward and arms relaxed at your sides.':(f.anchored?'Head position anchored.':'Floor-relative position.')+' '+(f.hand_ik.some(Boolean)?'Hand targets active.':'Untracked limbs follow the body model.');
- const entries=Object.entries(f?.inputs||{});
- $('count').textContent=entries.length+' active';
- $('inputs').replaceChildren(...entries.map(([name,v])=>{
-   const row=document.createElement('div');row.className='row';
-   const a=document.createElement('span'),b=document.createElement('span');
-   a.textContent=name.replaceAll('_',' ');b.textContent=Math.round(v*100)+'%';row.append(a,b);return row;
+ const inputs=f?.inputs||{},issues=f?.input_issues||{};
+ const names=[...new Set([...Object.keys(inputs),...Object.keys(issues)])].sort();
+ const labels={missing_board:'No board',missing_sensor:'No sensor',offline:'Offline',stale:'Stale',sensor_error:'Sensor error',recovering:'Recovering',waiting:'Waiting'};
+ $('count').textContent=names.filter(name=>!issues[name]).length+' / '+names.length+' ready';
+ $('inputs').replaceChildren(...names.map(name=>{
+    const row=document.createElement('div');row.className='row';
+    const a=document.createElement('span'),b=document.createElement('span');
+    const age=f.input_age_us?.[name],issue=issues[name];
+    a.textContent=name.replaceAll('_',' ');
+    if(issue){row.classList.add('issue');b.textContent=labels[issue]||'Unavailable'}
+    else b.textContent=(age==null?'':(age/1000).toFixed(1)+' ms · ')+Math.round(inputs[name]*100)+'%';
+    row.append(a,b);return row;
  }));
  sides.forEach((s,i)=>$(s).textContent=f?.joints.head?f.knee_deg[i].toFixed(1)+'°':'—');
  draw();
@@ -205,6 +217,16 @@ if(live||!frames.length){
   play(false);i=Math.max(0,Math.min(end,i));elapsed=stamp(i);display(i);
  }
  $('seek').max=end;$('seek').oninput=e=>step(+e.target.value);
+ const faults=[];
+ for(let i=0;i<frames.length;i++){
+  const previous=frames[i-1]?.input_issues||{};
+  if(Object.entries(frames[i].input_issues||{}).some(([name,reason])=>previous[name]!==reason))faults.push(i);
+ }
+ if(faults.length){
+  $('fault').hidden=false;
+  $('fault').textContent='Next input issue ('+faults.length+')';
+  $('fault').onclick=()=>step(faults.find(i=>i>index)??faults[0]);
+ }
  $('prev').onclick=()=>step(index-1);$('next').onclick=()=>step(index+1);
  $('play').onclick=()=>play(!playing);
  $('speed').onclick=()=>{speed=speed===1?2:speed===2?.25:speed*2;$('speed').textContent=speed+'×'};

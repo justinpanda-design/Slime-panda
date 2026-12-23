@@ -14,6 +14,9 @@ pub(super) struct Comparison {
     common: Errors,
     twist: Errors,
     vertical_shin: Errors,
+    biased_reference: Errors,
+    shifted_reference: Errors,
+    reference_outage: Errors,
 }
 
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -25,6 +28,41 @@ struct Errors {
     guarded_rms_mm: f64,
     guarded_peak_mm: f64,
     preserve_thigh_rms_mm: f64,
+    referenced_rms_mm: f64,
+    aligned_reference_rms_mm: f64,
+    reference_updates: u32,
+    reference_fallback_ticks: u32,
+}
+
+// Independent, time-matched observations of the thigh hinge axis, distinct
+// from the headset. Synthetic only. Do not use the body turn as a substitute.
+#[derive(Default)]
+struct HeadingReference {
+    last: Option<(u64, f64)>,
+}
+
+impl HeadingReference {
+    fn correct(&mut self, tick: u64, thigh: Q, reference: Option<Q>) -> (Q, bool, bool) {
+        if self
+            .last
+            .is_some_and(|(at, _)| tick < at || tick - at >= 30)
+        {
+            self.last = None;
+        }
+        let observation = reference
+            .and_then(|axis| difference(thigh, axis))
+            .filter(|delta| delta.abs() <= 12_f64.to_radians());
+        if let Some(delta) = observation {
+            let filtered = self
+                .last
+                .map_or(delta, |(_, prior)| prior + 0.25 * (delta - prior));
+            self.last = Some((tick, filtered));
+        }
+        let corrected = self
+            .last
+            .map_or(thigh, |(_, angle)| Q::from_rotation_y(angle) * thigh);
+        (corrected, observation.is_some(), self.last.is_none())
+    }
 }
 
 // Signed horizontal heading from the thigh hinge axis to its shin counterpart.
@@ -86,10 +124,27 @@ struct Trial {
     noisy: bool,
     twist: bool,
     vertical: bool,
+    reference_bias_deg: f64,
+    shift_deg: f64,
+    outage: bool,
 }
 
 fn trial(input: Trial) -> Errors {
     let mut report = Errors::default();
+    let mut reference = HeadingReference::default();
+    let mut aligned = HeadingReference::default();
+    let observe = |axis: Q, tick: f64| {
+        let jitter = 0.4 * (tick * 0.17).sin();
+        let shift = if tick >= 500. { input.shift_deg } else { 0. };
+        Q::from_rotation_y((input.reference_bias_deg + shift + jitter).to_radians()) * axis
+    };
+    // Ten paired neutral samples preceding the trial. Assume that the IMU
+    // has already been aligned and has not yet accumulated heading drift.
+    let neutral = Q::from_rotation_y(150_f64.to_radians());
+    let offset = (1..=10)
+        .map(|i| difference(neutral, observe(neutral, -10. * f64::from(i))).unwrap())
+        .sum::<f64>()
+        / 10.;
     for tick in 0..1000 {
         let t = tick as f64 / 999.;
         // Cross the ±180 degree heading boundary. The reference is analytic
@@ -120,6 +175,17 @@ fn trial(input: Trial) -> Errors {
         let mid = split(a, b, difference(a, b).unwrap_or(0.));
         let candidate = guarded(a, b);
         let error = |leg| ankle(heading, leg).distance(expected) * 1000.;
+        // One observation every ten ticks. The sensor is assumed to measure
+        // world heading independently, with bounded error and no known drift.
+        let cue = (tick % 10 == 0 && !(input.outage && (400..600).contains(&tick)))
+            .then(|| observe(leg, tick as f64));
+        let (adjusted, _, _) =
+            aligned.correct(tick, a, cue.map(|q| Q::from_rotation_y(-offset) * q));
+        report.aligned_reference_rms_mm += error((adjusted, b)).powi(2);
+        let (corrected, updated, fallback) = reference.correct(tick, a, cue);
+        report.reference_updates += u32::from(updated);
+        report.reference_fallback_ticks += u32::from(fallback);
+        report.referenced_rms_mm += error((corrected, b)).powi(2);
         let guarded_error = error(candidate.map_or(raw, |angle| split(a, b, angle)));
         let preserve = candidate.map_or(raw, |angle| (a, Q::from_rotation_y(-angle) * b));
         report.preserve_thigh_rms_mm += error(preserve).powi(2);
@@ -135,6 +201,8 @@ fn trial(input: Trial) -> Errors {
         &mut report.midpoint_rms_mm,
         &mut report.guarded_rms_mm,
         &mut report.preserve_thigh_rms_mm,
+        &mut report.referenced_rms_mm,
+        &mut report.aligned_reference_rms_mm,
     ] {
         *sum = (*sum / f64::from(report.ticks)).sqrt();
     }
@@ -147,6 +215,18 @@ pub(super) fn compare() -> Comparison {
         ..Default::default()
     };
     Comparison {
+        shifted_reference: trial(Trial {
+            shift_deg: 4.,
+            ..Default::default()
+        }),
+        biased_reference: trial(Trial {
+            reference_bias_deg: 4.,
+            ..Default::default()
+        }),
+        reference_outage: trial(Trial {
+            outage: true,
+            ..opposite
+        }),
         opposite: trial(opposite),
         noisy_opposite: trial(Trial {
             noisy: true,
@@ -201,6 +281,27 @@ fn distinguish_twist_and_report_ambiguous_cases() {
     }
     assert_eq!(r.thigh_only.accepted, r.turned_leg.accepted);
     assert!(r.thigh_only.preserve_thigh_rms_mm > r.thigh_only.guarded_rms_mm);
+    for case in [&r.opposite, &r.thigh_only, &r.common, &r.vertical_shin] {
+        assert_eq!(case.reference_updates, 100);
+        assert!(case.referenced_rms_mm < case.current_rms_mm * 0.25);
+    }
+    assert!(r.turned_leg.referenced_rms_mm < r.turned_leg.guarded_rms_mm);
+    assert_eq!(r.reference_outage.reference_fallback_ticks, 180);
+    assert!(r.biased_reference.aligned_reference_rms_mm < 0.2);
+    assert!(r.shifted_reference.aligned_reference_rms_mm > 3.);
+    assert!(r.biased_reference.referenced_rms_mm > r.biased_reference.current_rms_mm + 1.);
+}
+
+#[test]
+fn reference_rejects_outliers_and_expires() {
+    let mut reference = HeadingReference::default();
+    let q = Q::IDENTITY;
+    let first = reference.correct(0, q, Some(Q::from_rotation_y(0.1)));
+    assert!(first.1 && !first.2);
+    let rejected = reference.correct(10, q, Some(Q::from_rotation_y(1.)));
+    assert!(!rejected.1 && !rejected.2);
+    assert_eq!(first.0, rejected.0);
+    assert_eq!(reference.correct(30, q, None), (q, false, true));
 }
 
 #[test]

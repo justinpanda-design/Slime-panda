@@ -27,6 +27,8 @@ The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom
 
 For the six-role example, run `.\target\release\SlimePanda.exe stance-check` to measure [synthetic ankle and knee error](docs/solver.md#six-board-stance-check) during a squat and check recovery after one shin stops sending. Add `--stress` for alternating leg lifts, floor motion and [relative yaw experiments](docs/solver.md#relative-yaw-experiments). Stabilization and yaw alternatives only affect diagnostic comparisons. The bridge still withholds inferred foot rotations.
 
+Run `.\target\release\SlimePanda.exe soak-check --cycles 360` for [one simulated hour](docs/solver.md#offline-reliability-check) of sitting, crouching, stepping, packet faults and bridge recovery. Motion Lab replays with sensor faults include **Next input issue** to pause at each change.
+
 ```powershell
 .\target\release\SlimePanda.exe bridge-check
 .\target\release\SlimePanda.exe bridge-check --runs 100

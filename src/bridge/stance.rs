@@ -27,7 +27,7 @@ fn reference(ms: u64) -> (f64, f64, V) {
     (thigh, shin, V::new(0., height, back))
 }
 
-fn headset(session: &mut Session, us: u64, head: V, bytes: &mut Vec<u8>) -> Result<()> {
+pub(super) fn headset(session: &mut Session, us: u64, head: V, bytes: &mut Vec<u8>) -> Result<()> {
     if !us.is_multiple_of(10_000) {
         return Ok(());
     }

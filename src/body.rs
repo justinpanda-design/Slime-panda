@@ -121,6 +121,8 @@ pub struct Frame {
     pub status: &'static str,
     pub progress: f64,
     pub inputs: BTreeMap<&'static str, f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_issues: BTreeMap<&'static str, &'static str>,
     pub joints: BTreeMap<&'static str, [f64; 3]>,
     pub segments: BTreeMap<&'static str, Segment>,
     pub input_age_us: BTreeMap<&'static str, u64>,
@@ -135,6 +137,7 @@ impl Frame {
             status: "calibrating",
             progress: 0.,
             inputs: BTreeMap::new(),
+            input_issues: BTreeMap::new(),
             joints: BTreeMap::new(),
             segments: BTreeMap::new(),
             input_age_us: BTreeMap::new(),
@@ -184,6 +187,19 @@ fn arm(start: V, goal: V, pole: V, a: f64, b: f64) -> (V, V) {
     (elbow, start + axis * d)
 }
 
+// Without a foot IMU, retain pelvis heading but keep the sole level.
+// The twist about Y is undefined for a fully inverted pelvis; use its
+// projected forward direction in that case.
+fn level_foot(hip: Q) -> Q {
+    let norm = hip.y.hypot(hip.w);
+    if norm > 1e-6 {
+        Q::from_xyzw(0., hip.y / norm, 0., hip.w / norm)
+    } else {
+        let forward = hip * V::NEG_Z;
+        Q::from_rotation_y((-forward.x).atan2(-forward.z))
+    }
+}
+
 pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: Anchors) {
     let hip = rot[0].or(rot[1]).unwrap_or(Q::IDENTITY);
     let chest = limit(hip, rot[1].unwrap_or(hip), 85_f64.to_radians());
@@ -214,7 +230,7 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
         let knee = joint + thigh * V::NEG_Y * d.thigh;
         let constrained = (thigh * Q::from_rotation_x(-bend)).normalize();
         let ankle = knee + constrained * V::NEG_Y * d.shin;
-        let foot = rot[6 + side].unwrap_or(hip);
+        let foot = rot[6 + side].unwrap_or_else(|| level_foot(hip));
         world[2 + side] = thigh;
         world[4 + side] = constrained;
         world[6 + side] = foot;
@@ -297,6 +313,40 @@ pub fn solve(frame: &mut Frame, rot: &[Option<Q>; 13], d: Dimensions, anchors: A
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pelvic_lean_does_not_move_the_floor_in_sitting_and_crouching() {
+        for (thigh, shin, lean) in [(90., 0., -20.), (65., -45., -30.), (0., 0., 15.)] {
+            for yaw in [-3.1, 0., 1.8] {
+                let heading = Q::from_rotation_y(yaw);
+                let pitch = |degrees: f64| heading * Q::from_rotation_x(degrees.to_radians());
+                let mut rot = [None; 13];
+                rot[0] = Some(-pitch(lean));
+                rot[1] = Some(pitch(lean));
+                rot[2..4].fill(Some(pitch(thigh)));
+                rot[4..6].fill(Some(pitch(shin)));
+                let mut f = Frame::new(0);
+                let d = Dimensions::default();
+                solve(&mut f, &rot, d, Anchors::default());
+                let expected =
+                    d.ankle + d.thigh * thigh.to_radians().cos() + d.shin * shin.to_radians().cos();
+                assert!((f.joints["pelvis"][1] - expected).abs() < 1e-9);
+                for side in ["left", "right"] {
+                    assert!(f.joints[format!("{side}_toe").as_str()][1].abs() < 1e-9);
+                    let foot = &f.segments[format!("{side}_foot").as_str()];
+                    assert_eq!(foot.source, "inferred");
+                    assert!(Q::from_array(foot.world_xyzw).angle_between(heading) < 1e-6);
+                }
+                rot[6] = Some(pitch(25.));
+                solve(&mut f, &rot, d, Anchors::default());
+                assert_eq!(f.segments["left_foot"].source, "sensor");
+                assert!(
+                    Q::from_array(f.segments["left_foot"].world_xyzw).angle_between(pitch(25.))
+                        < 1e-6
+                );
+            }
+        }
+        assert!(level_foot(Q::from_rotation_x(std::f64::consts::PI)).is_normalized());
+    }
     #[test]
     fn segment_rotations_reconstruct_constrained_pose() {
         let d = Dimensions::default();

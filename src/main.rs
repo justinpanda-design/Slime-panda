@@ -40,6 +40,11 @@ fn command_groups_are_unique() {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Run offline six-board motion, packet faults and bridge recovery (10 s per cycle)
+    SoakCheck {
+        #[arg(long,default_value_t=6,value_parser=clap::value_parser!(u32).range(1..=8640))]
+        cycles: u32,
+    },
     /// Measure planted ankle estimates and shin dropout with six synthetic boards
     StanceCheck {
         /// Compare alternating leg lifts with noise and yaw drift
@@ -268,6 +273,10 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::SoakCheck { cycles } => println!(
+            "{}",
+            serde_json::to_string_pretty(&bridge::soak::run(cycles)?)?
+        ),
         Command::StanceCheck { stress } => {
             let json = if stress {
                 serde_json::to_string_pretty(&bridge::stance::stress()?)?

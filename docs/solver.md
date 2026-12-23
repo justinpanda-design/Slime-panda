@@ -76,6 +76,14 @@ The current solver projects the shin onto the thigh's sagittal plane. `midpoint_
 
 The `thigh_only` and `turned_leg` cases deliberately yield the same measured orientations. One has 6° of thigh drift; the other has 6° of actual leg rotation and −6° of shin drift. Relative heading alone cannot distinguish these. A common bias is also invisible to a comparison between the two sensors. Keep these methods offline until an independent reference can resolve the ambiguity and temporal behavior is validated.
 
+An additional experiment assumes a separate world-space thigh hinge observation every ten ticks with up to 0.4° of sinusoidal error. The six boards and headset alone do not provide this measurement. `referenced_rms_mm` applies a quarter of each new discrepancy change to a running thigh correction, rejecting discrepancies above 12° and discarding the correction after 30 ticks without an update. `aligned_reference_rms_mm` first subtracts the mean signed offset from ten paired neutral observations before drift starts. A reference that moves relative to the thigh after calibration can still cause errors. Both methods remain offline.
+
+### Offline reliability check
+
+`soak-check --cycles N` repeats a ten-second virtual schedule 1–8,640 times (default six). A single solver and mock bridge session span the run. Six 100 Hz inputs drive 500 Hz solves for sitting, deep crouching and a step that alternates sides each cycle. Independent link geometry supplies the headset and expected ankle positions. Errors include the intervals between arrivals. The hold and recovery checks exercise a shin backlog, hip and headset outages, duplicate and late packets, blocked writes, sensor failure and board restart. The mock peer retains a stale waist for 30 ms while invalidation is blocked. Only the waist can be registered in this configuration.
+
+The check verifies eligibility every tick, decodes bridge messages, checks the final disconnect and accounts for accepted rotations. Timing uses a fixed histogram: `tick_p99_upper_us` is the first whole microsecond covering 99% of iterations, or null above 2 ms. `ticks_over_2ms` counts measured overruns. The clock runs as fast as possible without UDP, physical sensors or a VR runtime. Timing includes synthetic input and checks; it cannot establish real-time scheduling or end-to-end latency.
+
 ## Optional loopback data channels
 
 ```powershell
@@ -96,7 +104,9 @@ Send `{"reset":true}` once while standing neutral to re-zero. No headset or cont
 
 JSON frames also carry `input_age_us` by fresh sensor role and `segments` by the 13 supported roles. Age is elapsed host time since packet receipt. `segments` is empty while calibrating or lost. Each solved entry has `parent` (null for hip), `world_xyzw` in the calibrated solver frame, `local_xyzw` relative to the parent, and `source`. These are active rotations: `world = parent_world × local`. The root uses identity for its parent. Quaternion signs are equivalent. Parent chains: hip → chest → head; hip → thigh → shin → foot; chest → upper arm → forearm.
 
-`sensor` indicates that the corresponding input contributed to the constrained solution. A shin uses the solved hinge, so its twist is discarded. `inferred` indicates missing direct input, including a foot following the pelvis. `ik` indicates a hand position target; the solver swings the prior orientation onto the solved arm direction. Axial twist remains ambiguous, especially near opposite directions. No standalone hand or toe orientation is measured. Use freshness and all contributing roles when deciding validity. Neither the `source` label nor a solved pose alone authorizes VR output.
+`sensor` indicates that the corresponding input contributed to the constrained solution. A shin uses the solved hinge, so its twist is discarded. `inferred` indicates missing direct input. An inferred foot follows pelvic heading with a level sole, preventing pelvic pitch from driving the toe below the floor. Actual toe lift remains unknown. `ik` indicates a hand position target; the solver swings the prior orientation onto the solved arm direction. Axial twist remains ambiguous, especially near opposite directions. Use freshness and all contributing roles when deciding validity. Neither the `source` label nor a solved pose alone authorizes VR output.
+
+`input_issues` appears only when an assigned role has a problem: `missing_board`, `missing_sensor`, `offline`, `waiting`, `sensor_error`, `stale` or `recovering`. A recovering input can have a raw rotation with zero confidence. Motion Lab shows age and confidence for ready inputs. **Next input issue** pauses at the next exported frame where a problem starts or changes and wraps to the first such frame. Multiple changes in one frame count once. Brief transitions between exported frames may be missed.
 
 ## Verification
 

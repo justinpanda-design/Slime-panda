@@ -130,6 +130,7 @@ impl Solver {
         let mut changed = anchors.reset;
         for c in &mut self.channels {
             let Some(b) = boards.iter().find(|b| b.board == c.id) else {
+                frame.input_issues.insert(ROLES[c.index], "missing_board");
                 continue;
             };
             let epoch = b.stats.reconnects;
@@ -137,6 +138,14 @@ impl Solver {
                 changed = true;
             }
             let Some(p) = b.poses.iter().find(|p| p.sensor == c.sensor) else {
+                frame.input_issues.insert(
+                    ROLES[c.index],
+                    if b.online {
+                        "missing_sensor"
+                    } else {
+                        "offline"
+                    },
+                );
                 continue;
             };
             if let (Some(q), Some(age)) = (p.xyzw, p.age_us) {
@@ -147,6 +156,11 @@ impl Solver {
                 ));
                 frame.inputs.insert(ROLES[c.index], p.confidence);
                 frame.input_age_us.insert(ROLES[c.index], age);
+                if p.confidence <= 0. {
+                    frame.input_issues.insert(ROLES[c.index], "recovering");
+                }
+            } else {
+                frame.input_issues.insert(ROLES[c.index], p.status);
             }
         }
         if changed {
@@ -271,7 +285,9 @@ fn calibration_requires_observed_stillness_across_the_window() {
     assert!(stalled.progress < 1. && stalled.joints.is_empty());
     // Quiet after a long gap: there is a raw pose but zero confidence.
     step(1_080_000, Some(5.));
-    assert_eq!(step(1_082_000, None).status, "waiting");
+    let recovering = step(1_082_000, None);
+    assert_eq!(recovering.status, "waiting");
+    assert_eq!(recovering.input_issues["hip"], "recovering");
     for i in 109..159 {
         assert!(step(i * 10_000, Some(5.)).joints.is_empty());
     }
@@ -305,11 +321,13 @@ fn stale_and_reconnect_require_fresh_data() {
         let f = solver.step(packet.us, &snapshots, Anchors::default());
         if i == 50 {
             assert_eq!(f.status, "tracking");
+            assert!(f.input_issues.is_empty());
         }
         if i == 65 {
             assert_eq!(f.status, "partial");
             assert!(!f.inputs.contains_key("chest"));
             assert!(!f.input_age_us.contains_key("chest"));
+            assert_eq!(f.input_issues["chest"], "stale");
         }
     }
     packet.kind = 3;

@@ -14,6 +14,9 @@
 - Compared adaptive stabilization against the original preview during slides, shuffles, pivots and low steps.
 - Added offline yaw comparisons for independent sensor bias, common drift, axial twist and intentional leg turns.
 - Required fresh observations across all assigned sensors for neutral calibration and added a slow-turn check using the start and end of the hold.
+- Kept inferred feet level under pelvic tilt and preserved measured foot rotations.
+- Added `soak-check`, counted pending rotations lost to sensor faults and reconnects, and exposed per-role issues and sample ages in Motion Lab.
+- Tested independent synthetic thigh heading cues with outages, neutral offsets and shifts after calibration.
 - Added `baseline` for offline six-board coverage, phase timing, stillness and return-angle checks on two-minute recordings.
 - Added `bridge-check --stress` for output backpressure, delayed activation, split input and abrupt disconnection. `--pipes` runs either scenario over private anonymous OS pipes.
 - Preserved the original headset observation time through publication, cleared session state on negotiation timeout, and kept blocked invalidations pending while sharing retry capacity with motion.
