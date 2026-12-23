@@ -50,6 +50,10 @@ pub struct Capture {
 }
 
 pub fn open(path: &Path) -> Result<Reader<BufReader<File>>> {
+    Reader::new(source(path)?)
+}
+
+pub(crate) fn source(path: &Path) -> Result<BufReader<File>> {
     let mut options = File::options();
     options.read(true);
     // Keep the same immutable handle across preflight and playback on Windows.
@@ -63,7 +67,7 @@ pub fn open(path: &Path) -> Result<Reader<BufReader<File>>> {
         file.metadata()?.len() <= 512 * 1024 * 1024,
         "capture exceeds 512 MiB replay limit"
     );
-    Reader::new(BufReader::new(file))
+    Ok(BufReader::new(file))
 }
 
 /// Commands with visible side effects must reject even a malformed final

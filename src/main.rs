@@ -41,6 +41,19 @@ fn command_groups_are_unique() {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Write a synthetic SVN3 session with staggered IMUs, anchors, faults and a reset
+    SessionDemo {
+        output: PathBuf,
+        /// Include measured foot orientations (eight boards instead of six)
+        #[arg(long)]
+        feet: bool,
+    },
+    /// Replay SVN3 through a local mock driver and optionally export Motion Lab HTML or JSONL
+    SessionCheck {
+        input: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Score the knee constraint on a local CMU MotionBuilder BVH file
     CmuCheck { input: PathBuf },
     /// Compare clean and lossy six-board motion with seeded network faults
@@ -284,6 +297,11 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::SessionDemo { output, feet } => bridge::timeline::demo(&output, feet)?,
+        Command::SessionCheck { input, output } => println!(
+            "{}",
+            serde_json::to_string_pretty(&bridge::timeline::check(&input, output.as_deref())?)?
+        ),
         Command::CmuCheck { input } => {
             println!("{}", serde_json::to_string_pretty(&cmu::check(&input)?)?)
         }

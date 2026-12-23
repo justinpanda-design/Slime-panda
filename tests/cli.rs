@@ -7,6 +7,49 @@ use std::{
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_SlimePanda"))
 }
+
+#[test]
+fn session_exports_validate_before_creation_and_never_overwrite() {
+    let input = file("session-demo");
+    let output = input.with_extension("jsonl");
+    assert!(
+        cli()
+            .arg("session-demo")
+            .arg(&input)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let check = || {
+        cli()
+            .arg("session-check")
+            .arg(&input)
+            .arg("--output")
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let original = fs::read_to_string(&input).unwrap();
+    fs::write(&input, original.trim_end_matches("END 0\n")).unwrap();
+    let bad = check();
+    assert!(!bad.status.success() && bad.stdout.is_empty() && !output.exists());
+    fs::write(&input, original).unwrap();
+    let good = check();
+    assert!(
+        good.status.success(),
+        "{}",
+        String::from_utf8_lossy(&good.stderr)
+    );
+    let report: Value = serde_json::from_slice(&good.stdout).unwrap();
+    assert_eq!(report["positions"], serde_json::json!([140, 0, 0]));
+    let frames = fs::read_to_string(&output).unwrap();
+    assert_eq!(frames.lines().count(), 172);
+    assert!(!check().status.success());
+    assert_eq!(frames, fs::read_to_string(&output).unwrap());
+    fs::remove_file(input).unwrap();
+    fs::remove_file(output).unwrap();
+}
 #[test]
 fn baseline_identifies_short_capture_and_recorder_drops() {
     let path = file("baseline");

@@ -77,9 +77,12 @@ impl Solver {
         } else {
             Dimensions::default()
         };
+        Self::configured(&roles, dims, synthetic)
+    }
+    pub(crate) fn configured(roles: &Roles, dims: Dimensions, synthetic: bool) -> Result<Self> {
         dims.validate()?;
         let mut channels = Vec::<Channel>::new();
-        for (key, name) in &roles {
+        for (key, name) in roles {
             let (board, sensor) = key
                 .split_once(':')
                 .context("expected board:sensor in role map")?;
@@ -120,7 +123,7 @@ impl Solver {
             axes,
         })
     }
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.ready = false;
         self.started = None;
         for c in &mut self.channels {

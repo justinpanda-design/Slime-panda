@@ -16,6 +16,7 @@ mod lifecycle;
 mod pipes;
 pub(crate) mod soak;
 pub(crate) mod stance;
+pub(crate) mod timeline;
 mod transport;
 use transport::Writer;
 

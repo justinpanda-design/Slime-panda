@@ -27,6 +27,15 @@ The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom
 
 For the six-role example, run `.\target\release\SlimePanda.exe stance-check` to measure [synthetic ankle and knee error](docs/solver.md#six-board-stance-check) during a squat and check recovery after one shin stops sending. Add `--stress` for alternating leg lifts, floor motion and [relative yaw experiments](docs/solver.md#relative-yaw-experiments). Stabilization and yaw alternatives only affect diagnostic comparisons. The bridge still withholds inferred foot rotations.
 
+To see a [synthetic SVN3 session](docs/sessions.md) with timed head and hand poses, tracker faults, a calibration reset and mock driver output:
+
+```powershell
+.\target\release\SlimePanda.exe session-demo target/six.svr
+.\target\release\SlimePanda.exe session-check target/six.svr --output target/six.html
+```
+
+Open the HTML locally. Use **Next return to ready** to inspect recovery by role. Add `--feet` to `session-demo` with a new filename for eight simulated boards.
+
 Run `.\target\release\SlimePanda.exe soak-check --cycles 360` for [one simulated hour](docs/solver.md#offline-reliability-check) of sitting, crouching, stepping, packet faults and bridge recovery. Motion Lab replays with sensor faults include **Next input issue** to pause at each change.
 
 `network-check --cycles 60 --seed 20261223` compares [nine packet schedules and four reversal controls](docs/network-validation.md). `cmu-check <file.bvh>` scores the knee model and [six-board motion replay with combined faults](docs/pose-validation.md#six-board-motion-replay) on a supported public motion capture clip. See also [six-board mounting tests](docs/mount-validation.md). [Motion Lab](docs/motion-lab.md) can pin a pose, inspect sensor history and jump between faults.

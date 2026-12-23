@@ -20,7 +20,7 @@ pub const ROLES: [&str; 13] = [
     "head",
 ];
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(default, deny_unknown_fields)]
 pub struct Dimensions {
     hips: f64,

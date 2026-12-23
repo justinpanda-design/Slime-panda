@@ -68,6 +68,16 @@ pub struct Snapshot {
 }
 
 impl Board {
+    /// A calibration boundary discards poses, not packet sequence or sensor health.
+    pub(crate) fn clear_observations(&mut self) {
+        for sensor in self.sensors.values_mut() {
+            self.stats.expired += u64::from(sensor.pending);
+            *sensor = Sensor {
+                status: sensor.status,
+                ..Default::default()
+            };
+        }
+    }
     pub(crate) fn sensor_enabled(&self, id: u8) -> bool {
         self.sensors
             .get(&id)
