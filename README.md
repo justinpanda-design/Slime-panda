@@ -28,9 +28,10 @@ The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom
 ```powershell
 .\target\release\SlimePanda.exe bridge-check
 .\target\release\SlimePanda.exe bridge-check --runs 100
+.\target\release\SlimePanda.exe bridge-check --stress --runs 100
 ```
 
-The first command checks two simulated driver sessions with the Rust solver. The second also times the complete scenario. Neither command opens SteamVR, creates devices or reads personal tracking data. See the [scenario and its limits](docs/steamvr.md#offline-check).
+The first command checks two simulated driver sessions with the Rust solver. The second also times the complete scenario. `--stress` adds blocked writes, delayed activation, split input and abrupt disconnection. These commands run locally without opening SteamVR, creating devices or reading personal tracking data. See the [scenario and its limits](docs/steamvr.md#offline-check).
 
 ## Real-time server
 

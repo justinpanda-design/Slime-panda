@@ -41,6 +41,9 @@ fn command_groups_are_unique() {
 enum Command {
     /// Exercise an isolated protocol-2 peer, synthetic trackers and the body solver
     BridgeCheck {
+        /// Inject blocked writes, late activation and an abrupt disconnect
+        #[arg(long)]
+        stress: bool,
         /// Repeat the complete two-session scenario and report wall-clock times
         #[arg(long,value_parser=clap::value_parser!(u32).range(1..=1000))]
         runs: Option<u32>,
@@ -253,12 +256,15 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::BridgeCheck { runs } => {
-            let reference = bridge::check()?;
+        Command::BridgeCheck { runs, stress } => {
+            let reference = bridge::check(stress)?;
             let mut report = serde_json::to_value(&reference)?;
             if let Some(n) = runs {
                 report["scenario_timing"] = benchmark(n, || {
-                    ensure!(bridge::check()? == reference, "non-deterministic scenario");
+                    ensure!(
+                        bridge::check(stress)? == reference,
+                        "non-deterministic scenario"
+                    );
                     Ok(())
                 })?;
             }

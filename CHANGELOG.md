@@ -7,6 +7,7 @@
 - Suppress prediction on backlog, handle ping echoes and align replay tick boundaries. Add p99 and worst report timings and 32-board loopback coverage.
 - Solved JSON frames include segment orientations, their sources and input ages. Increase receive buffers for the larger frames.
 - Added `bridge-check` for isolated protocol-2 sessions, coordinate conversion, anchor expiry, reconnects and synthetic output checks.
+- Added experimental `bridge-check --stress` for output backpressure, delayed activation, split input and abrupt disconnection. Final runtime validation is pending.
 
 ## Earlier prototype
 

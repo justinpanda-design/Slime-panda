@@ -69,6 +69,61 @@ pub struct Position {
     pub source: Option<i32>,
 }
 
+fn frame_length(header: &[u8]) -> io::Result<usize> {
+    let total = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+    if !(5..=LIMIT).contains(&total) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid bridge frame length",
+        ));
+    }
+    Ok(total)
+}
+
+/// Incremental input for a nonblocking reader. Holds at most one frame.
+/// Drop the decoder with its connection on any error or transport EOF.
+pub struct Decoder {
+    bytes: [u8; LIMIT],
+    used: usize,
+}
+impl Default for Decoder {
+    fn default() -> Self {
+        Self {
+            bytes: [0; LIMIT],
+            used: 0,
+        }
+    }
+}
+impl Decoder {
+    pub fn pending(&self) -> bool {
+        self.used != 0
+    }
+
+    /// Advances the input slice through at most one frame. None means more
+    /// bytes are required, distinct from a complete but unknown event.
+    pub fn consume(&mut self, data: &mut &[u8]) -> io::Result<Option<Envelope>> {
+        while !data.is_empty() {
+            let target = if self.used < 4 {
+                4
+            } else {
+                frame_length(&self.bytes)?
+            };
+            let n = (target - self.used).min(data.len());
+            self.bytes[self.used..self.used + n].copy_from_slice(&data[..n]);
+            *data = &data[n..];
+            self.used += n;
+            if self.used >= 4 && self.used == frame_length(&self.bytes)? {
+                let payload = &self.bytes[4..self.used];
+                self.used = 0;
+                return Envelope::decode(payload)
+                    .map(Some)
+                    .map_err(io::Error::other);
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Blocking worker API. Clean EOF is distinct from a partial header or payload.
 /// A framing error ends the connection; there is no safe resynchronization marker.
 pub fn receive(reader: &mut impl Read) -> io::Result<Option<Envelope>> {
@@ -82,21 +137,14 @@ pub fn receive(reader: &mut impl Read) -> io::Result<Option<Envelope>> {
         }
     }
     reader.read_exact(&mut buf[1..4])?;
-    let total = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
-    if !(5..=LIMIT).contains(&total) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid bridge frame length",
-        ));
-    }
+    let total = frame_length(&buf)?;
     reader.read_exact(&mut buf[4..total])?;
     Envelope::decode(&buf[4..total])
         .map(Some)
         .map_err(io::Error::other)
 }
 
-/// Serialize before writing, so invalid lengths never reach the peer.
-pub fn send(writer: &mut impl Write, event: Event) -> io::Result<()> {
+fn encode(buf: &mut [u8; LIMIT], event: Event) -> io::Result<usize> {
     let msg = Envelope { event: Some(event) };
     let size = msg.encoded_len() + 4;
     if size > LIMIT {
@@ -105,11 +153,41 @@ pub fn send(writer: &mut impl Write, event: Event) -> io::Result<()> {
             "bridge frame too large",
         ));
     }
-    let mut buf = [0; LIMIT];
     buf[..4].copy_from_slice(&(size as u32).to_le_bytes());
     msg.encode(&mut &mut buf[4..size])
         .map_err(io::Error::other)?;
+    Ok(size)
+}
+
+/// Blocking stream helper for complete frames on a dedicated worker.
+pub fn send(writer: &mut impl Write, event: Event) -> io::Result<()> {
+    let mut buf = [0; LIMIT];
+    let size = encode(&mut buf, event)?;
     writer.write_all(&buf[..size])
+}
+
+/// One attempt on a nonblocking transport. `false` means no bytes were
+/// accepted and the caller may replace the event before trying again.
+/// A partially written frame cannot be replaced: discard the connection.
+pub fn try_send(writer: &mut impl Write, event: Event) -> io::Result<bool> {
+    let mut buf = [0; LIMIT];
+    let size = encode(&mut buf, event)?;
+    match writer.write(&buf[..size]) {
+        Ok(n) if n == size => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "incomplete bridge write; close stream",
+        )),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +209,17 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn partial_nonblocking_frame_is_fatal_and_not_retried() {
+        let mut writer = ShortWriter {
+            bytes: Vec::new(),
+            fail_after: 8,
+        };
+        let err = try_send(&mut writer, Event::Version(Version { protocol: VERSION })).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+        assert_eq!(writer.bytes, [8]);
     }
 
     #[test]

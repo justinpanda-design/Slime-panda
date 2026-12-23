@@ -48,6 +48,19 @@ fn matches_java_in_both_directions_and_at_every_split() {
         send(&mut encoded, event.clone()).unwrap();
         assert_eq!(encoded, data);
         for i in 1..data.len() {
+            let mut decoder = Decoder::default();
+            assert!(decoder.consume(&mut &data[..i]).unwrap().is_none());
+            assert!(decoder.pending());
+            let tail = [&data[i..], &data].concat();
+            let mut chunk = tail.as_slice();
+            for _ in 0..2 {
+                assert_eq!(
+                    decoder.consume(&mut chunk).unwrap().unwrap().event.as_ref(),
+                    Some(&event)
+                );
+                assert!(!decoder.pending());
+            }
+            assert!(chunk.is_empty());
             let mut stream = data[..i].chain(&data[i..]);
             assert_eq!(
                 receive(&mut stream).unwrap().unwrap().event.as_ref(),

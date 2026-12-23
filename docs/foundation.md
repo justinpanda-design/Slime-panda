@@ -41,3 +41,16 @@ The [segment API](solver.md#segment-api-phase-4-offline-work) now exposes 13 con
 Implemented `panda-bridge`, neutral space conversion and `bridge-check`. See [test methodology and measurements](steamvr.md#offline-check). The five wire fixtures match the local JAR. All 49 debug tests passed. The final release run passed 46 tests including all new bridge tests; Windows Application Control blocked the server integration executable before its three tests started (4551). Those three passed earlier during this milestone and in the final debug run. An earlier release run had blocked the empty bridge unit harness; the later bridge tests ran successfully. Formatting and strict release Clippy passed. No system policy changes.
 
 Next: validate a bounded writer and expiry under backpressure with a private mock transport. Test late activation, abrupt EOF and stale status delivery. Validate real device selection and physical offsets separately. The session currently selects mock IDs only. The default six-role example lacks foot measurements and therefore produces waist-only bridge output; confirm actual sensor inventory before deciding whether to offer explicitly estimated feet. Do not register devices or edit runtime settings without approval.
+
+## Phase 4 checkpoint: transport stress (runtime validation incomplete)
+
+See [transport stress](steamvr.md#transport-stress-scenario) for the writer policy and fault schedule. On December 23, an intermediate Windows debug build with the new writer, before incremental input decoding, completed 100 deterministic repetitions of each scenario. Timings below cover both simulated sessions combined, with one reference run and one warmup. These are debug timings; do not compare directly with the earlier release benchmark.
+
+| Scenario | Positions | Blocked ticks | Coalesced | Median ms | p95 ms | p99 ms | Worst ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Normal | 276 | 0 | 0 | 19.8825 | 20.6549 | 21.3137 | 21.5376 |
+| Stress | 234 | 78 | 42 | 19.9345 | 20.5377 | 21.1658 | 21.9318 |
+
+Stress observed 22 messages ignored before activation, a 10 ms simulated valid origin, 12 invalidations, one abrupt EOF and three orderly device disconnects. No hardware or OS pipe latency is measured. The final revision adds incremental decoding, a partial-message timeout and a 70 ms delayed controller tail. Compilation, formatting and strict release Clippy passed. Windows Application Control (4551) blocked both final executables and five test targets in each profile. Only the protocol test ran and passed in each final suite. No protections were changed. The intermediate numbers do not validate the final reader.
+
+**Next gate:** run both workspace suites and `bridge-check` with and without `--stress --runs 100` in an approved build environment. Verify the split-input timestamp, starvation, partial write, timeout, disconnect and reconnect cases before moving to a private OS transport. No live driver registration.

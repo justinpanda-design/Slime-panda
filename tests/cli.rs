@@ -21,6 +21,29 @@ fn offline_driver_round_trip() {
     assert_eq!(r["invalidations"], 12);
     assert_eq!(r["disconnects"], 6);
     assert_eq!(r["positions"], 276);
+    assert_eq!(r["busy_retries"], 30);
+    assert_eq!(r["origin_exposure_ms"], 0);
+}
+#[test]
+fn bridge_under_backpressure() {
+    let out = cli()
+        .args(["bridge-check", "--stress", "--runs", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["sessions"], 2);
+    assert_eq!(r["registrations"], 6);
+    assert_eq!(r["blocked_ticks"], 78);
+    assert_eq!(r["coalesced_poses"], 42);
+    assert_eq!(r["positions"], 234);
+    assert_eq!(r["origin_exposure_ms"], 10);
+    assert_eq!(r["abrupt_disconnects"], 1);
+    assert_eq!(r["disconnects"], 3);
 }
 fn file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("slime-next-{}-{name}.svr", std::process::id()))

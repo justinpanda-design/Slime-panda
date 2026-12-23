@@ -9,6 +9,9 @@ use anyhow::{Result, ensure};
 use glam::{DQuat as Q, DVec3 as V};
 use panda_bridge::{Device, Event, Position, Status, VERSION, Version, receive, send};
 use serde::Serialize;
+use std::io::Write;
+mod transport;
+use transport::Writer;
 
 const OK: i32 = 1;
 const BUSY: i32 = 2;
@@ -59,21 +62,58 @@ impl Input {
 }
 
 #[derive(Default)]
-struct Output {
-    registered: bool,
-    last: Option<Q>,
-}
-
-#[derive(Default)]
 struct Session {
+    decoder: panda_bridge::Decoder,
+    partial_since: Option<u64>,
     negotiated: bool,
     first_tick: Option<u64>,
     inputs: [Input; 3],
-    outputs: [Output; 3],
+    writer: Writer,
     alignment: Option<Alignment>,
     started: bool,
 }
 impl Session {
+    fn check_partial(&mut self, us: u64) -> Result<()> {
+        if self
+            .partial_since
+            .is_some_and(|at| us.saturating_sub(at) >= EXPIRY)
+        {
+            *self = Self::default();
+            anyhow::bail!("incomplete driver frame timed out");
+        }
+        Ok(())
+    }
+
+    // Call only on a completed read. A zero-length read is EOF. WouldBlock
+    // simply advances the solver tick without feeding a chunk.
+    fn input(&mut self, us: u64, mut chunk: &[u8]) -> Result<bool> {
+        self.check_partial(us)?;
+        let result = (|| {
+            ensure!(!chunk.is_empty(), "driver disconnected");
+            ensure!(chunk.len() <= 4096, "driver input exceeds read budget");
+            let mut positions = false;
+            while !chunk.is_empty() {
+                let at = *self.partial_since.get_or_insert(us);
+                let Some(msg) = self.decoder.consume(&mut chunk)? else {
+                    break;
+                };
+                self.partial_since = None;
+                if let Some(event) = msg.event {
+                    // Timestamp the first byte: a delayed tail must never
+                    // refresh an old sample or trigger catch-up publication.
+                    positions |=
+                        matches!(&event,Event::Position(p) if self.inputs[0].id==Some(p.id));
+                    self.ingest(at, event)?;
+                }
+            }
+            Ok(positions)
+        })();
+        if result.is_err() {
+            *self = Self::default();
+        }
+        result
+    }
+
     // A protocol error terminates this session. A reconnect always starts empty.
     fn ingest(&mut self, us: u64, event: Event) -> Result<()> {
         match event {
@@ -131,6 +171,7 @@ impl Session {
     }
 
     fn step(&mut self, us: u64, boards: &[Snapshot], solver: &mut Solver) -> Result<Frame> {
+        self.check_partial(us)?;
         let start = *self.first_tick.get_or_insert(us);
         ensure!(
             self.negotiated || us.saturating_sub(start) < 1_000_000,
@@ -206,65 +247,36 @@ impl Session {
         now: u64,
         frame: &Frame,
         new_batch: bool,
-        out: &mut Vec<u8>,
+        out: &mut impl Write,
     ) -> Result<()> {
-        for (index, &(role, _)) in OUTPUTS.iter().enumerate() {
-            let id = index as i32 + 1;
-            let candidate = self.candidate(now, frame, index);
-            let output = &mut self.outputs[index];
-            if let Some(mut pose) = candidate {
-                if !new_batch {
-                    continue;
-                }
-                if !output.registered {
-                    send(
-                        out,
-                        Event::Added(Device {
-                            id,
-                            role: id,
-                            serial: format!("SlimePanda-{role}"),
-                            name: format!("Slime Panda {role}"),
-                            manufacturer: "Slime Panda".into(),
-                        }),
-                    )?;
-                    output.registered = true;
-                }
-                if output.last.is_some_and(|q| q.dot(pose.rotation) < 0.) {
-                    pose.rotation = -pose.rotation;
-                }
-                send(out, Event::Position(position(id, pose, None)))?;
-                output.last = Some(pose.rotation);
-            } else if output.last.take().is_some() {
-                send(out, Event::Status(Status { id, state: BUSY }))?;
-            }
+        let current = std::array::from_fn(|i| self.candidate(now, frame, i));
+        if let Err(e) = self.writer.pump(now, current, new_batch, out) {
+            *self = Self::default();
+            return Err(e.into());
         }
         Ok(())
     }
 
-    fn close(&mut self, out: &mut Vec<u8>) -> Result<()> {
-        for (i, device) in self.outputs.iter().enumerate() {
-            if device.registered {
-                send(
-                    out,
-                    Event::Status(Status {
-                        id: i as i32 + 1,
-                        state: 0,
-                    }),
-                )?;
-            }
-        }
-        *self = Self::default();
+    fn close(&mut self, out: &mut impl Write) -> Result<()> {
+        std::mem::take(self).writer.disconnect(out)?;
         Ok(())
     }
 }
 
 #[derive(Default, Serialize, PartialEq)]
 pub struct Report {
+    stress: bool,
+    blocked_ticks: u32,
+    coalesced_poses: u32,
+    abrupt_disconnects: u32,
+    ignored_before_activation: u32,
+    origin_exposure_ms: u64,
     protocol: i32,
     sessions: u32,
     registrations: u32,
     positions: u32,
     invalidations: u32,
+    busy_retries: u32,
     disconnects: u32,
     max_position_error_m: f64,
     max_orientation_error_deg: f64,
@@ -276,6 +288,8 @@ pub struct Report {
 struct Peer {
     added: [bool; 3],
     valid: [bool; 3],
+    unactivated_foot: bool,
+    expected_shift: f64,
 }
 impl Peer {
     fn inspect(&mut self, mut data: &[u8], heading: Q, report: &mut Report) -> Result<()> {
@@ -312,7 +326,7 @@ impl Peer {
                         V::new(-0.13, 0.08, 0.),
                         V::new(0.13, 0.08, 0.),
                     ][i];
-                    let expected = V::new(1., 0., -2.) + heading * offset;
+                    let expected = V::new(1. + self.expected_shift, 0., -2.) + heading * offset;
                     report.max_position_error_m = report
                         .max_position_error_m
                         .max(expected.distance(pose.position));
@@ -320,15 +334,26 @@ impl Peer {
                         .max_orientation_error_deg
                         .max(heading.angle_between(pose.rotation).to_degrees());
                     report.positions += 1;
+                    if i == 2 && self.unactivated_foot {
+                        report.ignored_before_activation += 1;
+                        continue;
+                    }
                     self.valid[i] = true;
                 }
                 Some(Event::Status(s)) => {
                     let i = index(s.id)?;
                     ensure!(self.added[i], "status before registration");
+                    if i == 2 && self.unactivated_foot {
+                        report.ignored_before_activation += 1;
+                        continue;
+                    }
                     match s.state {
                         BUSY => {
-                            ensure!(self.valid[i], "duplicate invalidation");
-                            report.invalidations += 1;
+                            if self.valid[i] {
+                                report.invalidations += 1;
+                            } else {
+                                report.busy_retries += 1;
+                            }
                         }
                         0 => {
                             self.added[i] = false;
@@ -345,7 +370,7 @@ impl Peer {
     }
 }
 
-fn mock_input(ms: u64, heading: Q, data: &mut Vec<u8>) -> Result<()> {
+fn mock_input(ms: u64, heading: Q, shift: f64, data: &mut Vec<u8>) -> Result<()> {
     if ms == 0 {
         for (id, (role, serial)) in INPUTS.into_iter().enumerate() {
             send(
@@ -397,7 +422,10 @@ fn mock_input(ms: u64, heading: Q, data: &mut Vec<u8>) -> Result<()> {
         } else {
             Q::IDENTITY
         };
-        let pose = Pose::new(V::new(1., 0., -2.) + heading * point, heading * turn)?;
+        let pose = Pose::new(
+            V::new(1. + shift, 0., -2.) + heading * point,
+            heading * turn,
+        )?;
         let source = if id == 0 && (800..900).contains(&ms) {
             1
         } else {
@@ -431,10 +459,27 @@ fn mock_boards(us: u64, boards: &mut [Board], snapshots: &mut Vec<Snapshot>) {
     }
 }
 
+struct MockWriter<'a> {
+    data: &'a mut Vec<u8>,
+    blocked: bool,
+}
+impl Write for MockWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.blocked {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        self.data.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Deterministic byte-stream integration exercise; never opens a runtime endpoint.
-pub fn check() -> Result<Report> {
+pub fn check(stress: bool) -> Result<Report> {
     let mut report = Report {
         protocol: VERSION,
+        stress,
         ..Default::default()
     };
     let mut session = Session::default();
@@ -444,30 +489,76 @@ pub fn check() -> Result<Report> {
     let mut data = Vec::with_capacity(1024);
     for yaw in [std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2] {
         let heading = Q::from_rotation_y(yaw);
-        let mut peer = Peer::default();
+        let delayed = stress && report.sessions == 0;
+        let mut peer = Peer {
+            unactivated_foot: delayed,
+            ..Peer::default()
+        };
+        let mut tail = None;
         for ms in (0u64..1200).step_by((TICK / 1000) as usize) {
             let us = u64::from(report.sessions) * 1_200_000 + ms * 1000;
             data.clear();
-            mock_input(ms, heading, &mut data)?;
-            let batch = !data.is_empty();
-            let mut stream = data.as_slice();
-            while let Some(msg) = receive(&mut stream)? {
-                if let Some(event) = msg.event {
-                    session.ingest(us, event)?;
-                }
+            // Tag otherwise identical poses with a changing horizontal position.
+            // At 628 ms the writer must send only the 620 ms sample.
+            let shift = if stress {
+                (ms.saturating_sub(570).min(60) as f64) * 0.001
+            } else {
+                0.
+            };
+            mock_input(ms, heading, shift, &mut data)?;
+            if stress && ms == 990 {
+                tail = data.pop();
+            } else if stress && ms == 1060 {
+                data.push(tail.take().unwrap());
+            }
+            let batch = !data.is_empty() && session.input(us, &data)?;
+            if stress && ms == 1060 {
+                ensure!(
+                    !batch
+                        && session.inputs[2]
+                            .latest
+                            .is_some_and(|(at, _)| at == us - 70_000),
+                    "delayed controller tail refreshed the sample or triggered publication"
+                );
+            }
+            if batch {
+                peer.expected_shift = shift;
             }
             mock_boards(us, &mut boards, &mut snapshots);
             let frame = session.step(us, &snapshots, &mut solver)?;
             data.clear();
-            session.publish(us, &frame, batch, &mut data)?;
+            let blocked = stress && ((520..550).contains(&ms) || (580..628).contains(&ms));
+            session.publish(
+                us,
+                &frame,
+                batch,
+                &mut MockWriter {
+                    data: &mut data,
+                    blocked,
+                },
+            )?;
+            if delayed && ms == 810 {
+                // Model the driver's valid origin on activation, after it
+                // discarded both initial motion and the first BUSY message.
+                peer.unactivated_foot = false;
+                peer.valid[2] = true;
+            }
             peer.inspect(&data, heading, &mut report)?;
-            let valid = ms >= 520 && !(800..900).contains(&ms) && !(1090..1120).contains(&ms);
+            let registered = ms >= if stress { 550 } else { 520 };
+            let valid = registered && !(800..900).contains(&ms) && !(1090..1120).contains(&ms);
+            let mut expected = [valid; 3];
+            if delayed && ms < 820 {
+                expected[2] = ms >= 810;
+                if peer.valid[2] {
+                    report.origin_exposure_ms += TICK / 1000;
+                }
+            }
             ensure!(
-                peer.valid == [valid; 3],
+                peer.valid == expected,
                 "incorrect output validity at {ms} ms"
             );
             ensure!(
-                peer.added == [ms >= 520; 3],
+                peer.added == [registered; 3],
                 "premature or missing registration at {ms} ms"
             );
             if valid {
@@ -477,10 +568,22 @@ pub fn check() -> Result<Report> {
                 );
             }
         }
-        data.clear();
-        session.close(&mut data)?;
-        peer.inspect(&data, heading, &mut report)?;
-        ensure!(peer.added == [false; 3], "incomplete disconnect");
+        report.blocked_ticks += session.writer.blocked_ticks;
+        report.coalesced_poses += session.writer.replaced;
+        if delayed {
+            ensure!(
+                session.input(1_200_000, &[]).is_err()
+                    && !session.negotiated
+                    && session.alignment.is_none(),
+                "EOF retained session state"
+            );
+            report.abrupt_disconnects += 1;
+        } else {
+            data.clear();
+            session.close(&mut data)?;
+            peer.inspect(&data, heading, &mut report)?;
+            ensure!(peer.added == [false; 3], "incomplete disconnect");
+        }
         report.sessions += 1;
     }
     ensure!(
@@ -499,7 +602,7 @@ mod tests {
         let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true).unwrap();
         session.step(100, &[], &mut solver).unwrap();
         assert!(session.step(1_000_100, &[], &mut solver).is_err());
-        assert!(session.outputs.iter().all(|o| !o.registered));
+        assert!(!session.writer.has_devices());
     }
 
     #[test]
@@ -513,7 +616,7 @@ mod tests {
         for ms in (0..=530).step_by(10) {
             let us = ms * 1000;
             bytes.clear();
-            mock_input(ms, Q::IDENTITY, &mut bytes).unwrap();
+            mock_input(ms, Q::IDENTITY, 0., &mut bytes).unwrap();
             let mut stream = bytes.as_slice();
             while let Some(msg) = receive(&mut stream).unwrap() {
                 session.ingest(us, msg.event.unwrap()).unwrap();
