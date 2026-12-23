@@ -214,7 +214,8 @@ identified single-board shifts in ideal returns but frequently flagged
 unchanged mounts under larger posture and drift errors. These results
 support further offline evaluation. The live solver remains unchanged.
 
-The release workspace run with `--include-ignored` passed 113 application
-tests and one protocol test. Windows Application Control (4551) blocked
-the bridge library, wire, CLI and server test executables. Formatting,
+Workspace runs with `--include-ignored` passed 113 application tests and
+one protocol test in both profiles, plus ten debug CLI tests. Windows
+Application Control (4551) blocked the bridge library, wire and server
+test executables in both profiles and the release CLI harness. Formatting,
 strict release Clippy and staged whitespace checks passed.
