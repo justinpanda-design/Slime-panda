@@ -1,7 +1,7 @@
 use crate::{
     body::{self, Anchors, Dimensions, Frame, ROLES},
     motion::Motion,
-    protocol::{Metadata, Packet},
+    protocol::Packet,
     tracking::{Board, Snapshot, TICK},
     viewer,
 };
@@ -182,7 +182,7 @@ impl Solver {
         let mut rot = [None; 13];
         for c in &mut self.channels {
             if let Some((at, q, confidence)) = samples[c.index] {
-                c.motion.update(at, q);
+                c.motion.update(at, q, confidence > 0.);
                 rot[c.index] = Some(c.motion.predict(us, confidence));
             }
         }
@@ -206,6 +206,7 @@ fn stale_and_reconnect_require_fresh_data() {
     let mut boards = [Board::default(), Board::default()];
     let mut snapshots = Vec::new();
     let mut packet = Packet {
+        metadata: Default::default(),
         us: 0,
         seq: 0,
         kind: 17,
@@ -219,7 +220,7 @@ fn stale_and_reconnect_require_fresh_data() {
         packet.seq = i;
         for (idx, b) in boards.iter_mut().enumerate() {
             if i <= 50 || idx == 0 {
-                b.ingest(&packet, &Metadata::default());
+                b.ingest(&packet, &packet.metadata);
             }
             snapshots.push(b.snapshot(idx as u16 + 1, packet.us));
         }
@@ -235,7 +236,7 @@ fn stale_and_reconnect_require_fresh_data() {
     packet.kind = 3;
     packet.rotations.clear();
     packet.us += 10000;
-    boards[0].ingest(&packet, &Metadata::default());
+    boards[0].ingest(&packet, &packet.metadata);
     snapshots[0] = boards[0].snapshot(1, packet.us);
     let f = solver.step(packet.us, &snapshots, Anchors::default());
     assert_eq!(f.status, "waiting");
@@ -284,7 +285,7 @@ fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Res
             boards
                 .entry(packet.board)
                 .or_default()
-                .ingest(packet, &Metadata::default());
+                .ingest(packet, &packet.metadata);
             cursor += 1;
         }
         let snapshots = boards
@@ -346,6 +347,7 @@ pub fn demo(path: &Path) -> Result<()> {
         for (j, a) in pitch.into_iter().enumerate() {
             let q = yaw * Q::from_rotation_x(a);
             packets.push(Packet {
+                metadata: Default::default(),
                 board: j as u16 + 1,
                 seq: i + 1,
                 us: i * 10_000,

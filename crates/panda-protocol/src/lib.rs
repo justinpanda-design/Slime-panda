@@ -4,11 +4,14 @@ use serde::{Deserialize, Serialize};
 
 pub type Quat = [f64; 4]; // xyzw
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Metadata {
     pub battery_percent: Option<f32>,
     pub sensors: Vec<(u8, u8)>,
+    #[serde(skip)]
     pub ping: Option<u32>,
+    #[serde(skip)]
     pub features: bool,
 }
 
@@ -27,7 +30,10 @@ pub fn identity(b: &[u8]) -> Result<String> {
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Packet {
+    #[serde(default)]
+    pub metadata: Metadata,
     pub us: u64,
     pub board: u16,
     pub seq: u64,
@@ -52,14 +58,11 @@ fn field<const N: usize>(b: &[u8]) -> Result<[u8; N]> {
 }
 
 pub fn decode(b: &[u8], us: u64, board: u16) -> Result<Packet> {
-    Ok(frame(b, us, board)?.0)
-}
-
-pub fn frame(b: &[u8], us: u64, board: u16) -> Result<(Packet, Metadata)> {
     let mut meta = Metadata::default();
     let kind = u32::from_be_bytes(field(b)?);
     let seq = u64::from_be_bytes(field(&b[4..])?);
     let mut p = Packet {
+        metadata: Metadata::default(),
         us,
         board,
         seq,
@@ -92,7 +95,8 @@ pub fn frame(b: &[u8], us: u64, board: u16) -> Result<(Packet, Metadata)> {
     } else {
         sample(&mut p, &mut meta, kind, data)?;
     }
-    Ok((p, meta))
+    p.metadata = meta;
+    Ok(p)
 }
 
 fn sample(p: &mut Packet, meta: &mut Metadata, id: u32, b: &[u8]) -> Result<()> {

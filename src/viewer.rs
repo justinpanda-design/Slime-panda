@@ -34,6 +34,7 @@ pub fn end(out: &mut impl Write) -> Result<()> {
 }
 
 #[derive(Args)]
+#[group(id = "ViewerOptions")]
 pub struct Options {
     /// Local 3D viewer HTTP port, e.g. 8787
     #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]

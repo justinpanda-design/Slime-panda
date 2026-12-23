@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 pub const TICK: u64 = 2_000;
 pub const TIMEOUT: u64 = 1_000_000;
 const STALE: u64 = 100_000;
+const GAP: u64 = 50_000;
 
 #[derive(Default)]
 struct Sensor {
@@ -13,6 +14,7 @@ struct Sensor {
     latest: Option<(u64, Quat)>,
     pending: bool,
     recovery_start: Option<u64>,
+    catching_up: bool,
     interval: f64,
     jitter: f64,
 }
@@ -71,6 +73,14 @@ impl Board {
             .is_some_and(|t| now.saturating_sub(t) < TIMEOUT)
     }
     pub fn ingest(&mut self, p: &Packet, meta: &Metadata) -> bool {
+        // Recorded ping echoes use the server's counter, just as in live receive.
+        if p.kind == 10 {
+            return false;
+        }
+        if self.last_us.is_some_and(|last| p.us < last) {
+            self.stats.late += 1;
+            return false;
+        }
         if p.kind == 3 {
             if self.last_us.is_some() {
                 self.stats.reconnects += 1;
@@ -112,12 +122,24 @@ impl Board {
             self.stats.rotations += 1;
             if let Some((last, _)) = s.latest {
                 let dt = p.us.saturating_sub(last);
-                if dt > 50_000 {
+                if dt > GAP {
                     s.recovery_start = Some(p.us);
+                    s.catching_up = true;
                     self.stats.gaps += 1;
+                } else if s.catching_up {
+                    // A quiet interval can pass between ticks. After publication,
+                    // also allow sensors faster than the publisher to resume.
+                    if dt >= TICK {
+                        s.recovery_start = None;
+                        s.catching_up = false;
+                    } else if s.recovery_start.is_none()
+                        && dt as f64 >= s.interval.clamp(1_000., TICK as f64)
+                    {
+                        s.catching_up = false;
+                    }
                 }
                 // Don't learn the normal rate from a stall or a batch of queued frames.
-                if (1_000..=50_000).contains(&dt) {
+                if !s.catching_up && (1_000..=GAP).contains(&dt) {
                     if s.interval == 0. {
                         s.interval = dt as f64;
                     }
@@ -173,7 +195,9 @@ impl Board {
             } else {
                 0.
             };
-            let confidence = if valid {
+            // The deadline permits raw publication even during a sustained burst.
+            // Suppress extrapolation until a new, separately timed sample arrives.
+            let confidence = if valid && !s.catching_up {
                 let grace = (s.interval * 1.5).clamp(15_000., 75_000.);
                 ((STALE - elapsed) as f64 / (STALE as f64 - grace)).min(1.)
                     / (1. + s.jitter / 10_000.)
@@ -205,26 +229,26 @@ impl Board {
 
 pub fn evaluate(packets: &[Packet]) -> BTreeMap<u16, Stats> {
     let mut boards = BTreeMap::<u16, Board>::new();
-    let mut next = 0;
+    let origin = packets.first().map_or(0, |p| p.us);
+    let mut next = origin;
     for p in packets {
-        if p.us >= next {
+        // As in skeleton replay, ingest all arrivals at a tick before sampling it.
+        if p.us > next {
             // No need to iterate ticks in empty stretches of the file.
             for (&id, b) in &mut boards {
                 b.snapshot(id, next);
-                if p.us >= next.saturating_add(TICK) {
+                if p.us > next.saturating_add(TICK) {
                     b.snapshot(id, next.saturating_add(TICK));
                 }
             }
-            next = (p.us / TICK + 1).saturating_mul(TICK);
+            next = origin.saturating_add((p.us - origin).div_ceil(TICK).saturating_mul(TICK));
         }
-        boards
-            .entry(p.board)
-            .or_default()
-            .ingest(p, &Metadata::default());
+        boards.entry(p.board).or_default().ingest(p, &p.metadata);
     }
     boards
         .into_iter()
         .map(|(id, mut b)| {
+            b.snapshot(id, next);
             b.snapshot(id, next.saturating_add(TICK));
             (id, b.stats)
         })
@@ -245,9 +269,9 @@ pub fn wire_bench() -> anyhow::Result<()> {
         for _ in 0..36_000 {
             seq += 1;
             frame[4..12].copy_from_slice(&seq.to_be_bytes());
-            let (p, meta) = crate::protocol::frame(black_box(&frame), seq * 10000, 1)?;
+            let p = crate::protocol::decode(black_box(&frame), seq * 10000, 1)?;
             anyhow::ensure!(
-                board.ingest(&p, &meta) && p.rotations.len() == 1,
+                board.ingest(&p, &p.metadata) && p.rotations.len() == 1,
                 "fixture rejected"
             );
         }
@@ -260,8 +284,8 @@ pub fn wire_bench() -> anyhow::Result<()> {
     let mut check = Board::default();
     for id in [1u64, 3, 2, 3, 4] {
         frame[4..12].copy_from_slice(&id.to_be_bytes());
-        let (p, m) = crate::protocol::frame(&frame, 0, 1)?;
-        check.ingest(&p, &m);
+        let p = crate::protocol::decode(&frame, 0, 1)?;
+        check.ingest(&p, &p.metadata);
     }
     println!(
         "{}",
@@ -275,6 +299,7 @@ mod tests {
     use super::*;
     fn packet(us: u64, seq: u64) -> Packet {
         Packet {
+            metadata: Default::default(),
             us,
             board: 1,
             seq,
@@ -322,6 +347,76 @@ mod tests {
         };
         b.ingest(&packet(20, 2), &failed);
         assert_eq!(b.snapshot(1, 22).poses[0].xyzw, None);
+    }
+    #[test]
+    fn echoes_and_regressing_timestamps_cannot_refresh_or_reset_a_board() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        let mut echo = packet(0, 0);
+        echo.kind = 10;
+        echo.rotations.clear();
+        assert!(!b.ingest(&echo, &m));
+        assert!(b.ingest(&packet(10, 0), &m));
+        assert!(!b.ingest(&packet(9, 5), &m));
+        let mut old_reset = packet(9, 0);
+        old_reset.kind = 3;
+        old_reset.rotations.clear();
+        assert!(!b.ingest(&old_reset, &m));
+        assert!(b.ingest(&packet(10, 1), &m));
+        echo.us = TIMEOUT + 10;
+        assert!(!b.ingest(&echo, &m));
+        assert!(!b.ingest(&packet(echo.us, 1), &m));
+        assert!(!b.ingest(&packet(echo.us, 0), &m));
+        assert!(!b.online(echo.us));
+        assert_eq!(b.stats.accepted, 2);
+        assert_eq!(b.stats.reconnects, 0);
+        assert_eq!(b.stats.holes, 0);
+    }
+    #[test]
+    fn evaluation_coalesces_arrivals_on_the_tick() {
+        let stats = evaluate(&[
+            packet(1, 1),
+            packet(2, 2),
+            packet(TICK + 1, 3),
+            packet(TICK + 1, 4),
+        ]);
+        assert_eq!(stats[&1].published, 2);
+        assert_eq!(stats[&1].coalesced, 2);
+    }
+    #[test]
+    fn burst_deadline_does_not_restore_prediction_or_train_on_backlog() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        b.ingest(&packet(0, 1), &m);
+        b.ingest(&packet(10_000, 2), &m);
+        b.snapshot(1, 10_000);
+        for i in 0..=8 {
+            let us = 200_000 + i * 1_000;
+            b.ingest(&packet(us, i + 3), &m);
+            let snap = b.snapshot(1, us);
+            let pose = &snap.poses[0];
+            assert_eq!(pose.xyzw.is_some(), i >= 6);
+            assert_eq!(pose.confidence, 0.);
+        }
+        assert_eq!(b.snapshot(1, 210_000).poses[0].confidence, 0.);
+        b.ingest(&packet(218_000, 12), &m);
+        let snap = b.snapshot(1, 218_000);
+        assert_eq!(snap.poses[0].confidence, 1.);
+        assert_eq!(snap.poses[0].hz, 100.);
+        assert_eq!(snap.poses[0].jitter_us, 0.);
+    }
+    #[test]
+    fn fast_sensor_resumes_prediction_after_publication() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        b.ingest(&packet(0, 1), &m);
+        b.ingest(&packet(1_000, 2), &m);
+        for i in 0..=6 {
+            b.ingest(&packet(100_000 + i * 1_000, i + 3), &m);
+        }
+        assert_eq!(b.snapshot(1, 106_000).poses[0].confidence, 0.);
+        b.ingest(&packet(107_000, 10), &m);
+        assert!(b.snapshot(1, 107_000).poses[0].confidence > 0.);
     }
     #[test]
     fn continuous_burst_has_a_deadline() {

@@ -8,7 +8,7 @@ use std::{
 };
 
 fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_slime-next"))
+    Command::new(env!("CARGO_BIN_EXE_SlimePanda"))
 }
 fn tracker(port: u16, mac: u8) -> UdpSocket {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -53,7 +53,7 @@ fn start(dir: &std::path::Path, seconds: u32, extra: &[&str]) -> (std::process::
             log.read_line(&mut line).unwrap() > 0,
             "server failed to start"
         );
-        if line.starts_with("SlimeVR Next listening") {
+        if line.starts_with("Slime Panda listening") {
             break;
         }
         assert!(line.starts_with("Skeleton viewer:"), "{line}");
@@ -279,10 +279,10 @@ fn server_session() {
 }
 
 #[test]
-fn twenty_four_boards() {
+fn thirty_two_boards() {
     let dir = std::env::temp_dir().join(format!("slime-stress-{}", std::process::id()));
     let (child, port) = start(&dir, 3, &[]);
-    let sockets: Vec<_> = (1..=24).map(|i| tracker(port, i)).collect();
+    let sockets: Vec<_> = (1..=32).map(|i| tracker(port, i)).collect();
     let mut rotation = [0; 19];
     rotation[1] = 1;
     rotation[14] = 63;
@@ -296,7 +296,7 @@ fn twenty_four_boards() {
     }
     let out = finish(child);
     let boards = out["server"]["boards"].as_array().unwrap();
-    assert_eq!(boards.len(), 24);
+    assert_eq!(boards.len(), 32);
     let total: u64 = boards
         .iter()
         .map(|b| b["stats"]["rotations"].as_u64().unwrap())
@@ -306,9 +306,9 @@ fn twenty_four_boards() {
         .map(|b| b["stats"]["published"].as_u64().unwrap())
         .sum();
     println!(
-        "24 boards, {total}/6000 received, {published} published, tick Hz {}, last interval p99 (us) {}",
+        "32 boards, {total}/8000 received, {published} published, tick Hz {}, last interval p99 (us) {}",
         out["server"]["tick_hz"], out["server"]["ingress_p99_us"]
     );
-    assert!(total >= 5940 && published > 5400);
+    assert!(total >= 7920 && published > 7200);
     fs::remove_dir_all(dir).unwrap();
 }

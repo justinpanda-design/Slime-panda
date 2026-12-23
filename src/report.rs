@@ -54,6 +54,9 @@ fn angle(a: Quat, b: Quat) -> f64 {
 pub fn analyze(sim: bool, packets: &[Packet]) -> Report {
     let mut r = Report::default();
     for p in packets {
+        if p.kind == 10 {
+            continue;
+        }
         let b = r.boards.entry(p.board).or_default();
         b.packets += 1;
         b.last_rssi_dbm = p.rssi.or(b.last_rssi_dbm);
@@ -166,6 +169,7 @@ mod tests {
         let mut input = vec![];
         for (us, seq) in [(0, 1), (10_000, 3), (11_000, 2), (12_000, 3), (100_000, 4)] {
             input.push(Packet {
+                metadata: Default::default(),
                 us,
                 seq,
                 kind: 17,

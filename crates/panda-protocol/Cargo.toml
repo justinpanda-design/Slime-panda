@@ -1,0 +1,9 @@
+[package]
+name = "panda-protocol"
+version = "0.3.5"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }

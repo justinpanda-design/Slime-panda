@@ -1,6 +1,6 @@
 # Phase 3 · Motion Lab
 
-`slime-next` computes skeletal positions in Rust. The browser displays the resulting frames. An offline HTML export is self-contained and works without a running server. It embeds motion data; keep personal recordings and exports private.
+`SlimePanda` computes skeletal positions in Rust. The browser displays the resulting frames. An offline HTML export is self-contained and works without a running server. It embeds motion data; keep personal recordings and exports private.
 
 ## First live session
 
@@ -9,7 +9,7 @@
 3. Start the viewer, then open `http://127.0.0.1:8787/`. The live page is served only on loopback. Use the numeric address as written. Omit `--roles` if using saved assignments.
 
 ```powershell
-$app = ".\target\release\slime-next.exe"
+$app = ".\target\release\SlimePanda.exe"
 & $app serve --viewer 8787 --roles state/roles.json --seconds 120 --capture captures/body-01.svr
 ```
 

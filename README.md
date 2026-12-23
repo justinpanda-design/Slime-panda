@@ -1,4 +1,4 @@
-# SlimeVR Next — Rust tracking engine 0.3.0
+# Slime Panda — Rust tracking engine 0.3.5
 
 Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint skeleton, publishes orientations and joint positions, and records and replays motion. SteamVR output is a future phase. This program does not write tracker settings or flash firmware.
 
@@ -6,13 +6,18 @@ Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint
 - [Architecture, measurements and next experiments](docs/validation.md)
 - [Phase 2 server, protocol, testing and limits](docs/server.md)
 - [Phase 3 calibration, skeletal solver and Motion Lab](docs/solver.md)
+- [Development plan, review and evidence](docs/foundation.md)
+- [Registry migration and rollback](docs/registry.md) · [Motion Lab design](docs/design.md) · [SteamVR integration design](docs/steamvr.md)
+
+**Upgrading from SlimeVR Next:** Build `SlimePanda.exe` and update any shortcuts or scripts. The existing checkout and private state directory retain their original names. Opening an unversioned registry creates a backup and migrates it in place. Old SVN1 recordings remain readable. New SVN2 recordings require this build or later.
 
 ## See the skeleton
 
-Open `captures/Motion-Lab.html` on this PC. To generate a new standalone demo from a release build:
+From this directory on Windows x64, build and generate a standalone demo (see [building](#building) for prerequisites):
 
 ```powershell
-.\target\release\slime-next.exe demo captures/demo.html
+.\dev.cmd build --release --locked
+.\target\release\SlimePanda.exe demo captures/demo.html
 Start-Process captures/demo.html
 ```
 
@@ -23,7 +28,7 @@ The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom
 Use a trusted private LAN with the official SlimeVR server closed. Start this first, then turn on the trackers. The terminal shows updates once per second. This is a standalone test outside VRChat. For a clean recording shutdown, let `--seconds` expire.
 
 ```powershell
-.\target\release\slime-next.exe serve --seconds 120 --capture captures/first-live.svr
+.\target\release\SlimePanda.exe serve --seconds 120 --capture captures/first-live.svr
 ```
 
 `serve` listens for discovery on IPv4 UDP port 6969. It keeps a private MAC-to-board mapping and role labels in `%LOCALAPPDATA%\SlimeVR-Next\devices.json`. Keep that file private. Reopen the official server after the run. For offline use, skip this step entirely.
@@ -33,7 +38,7 @@ Use a trusted private LAN with the official SlimeVR server closed. Start this fi
 From PowerShell in this directory:
 
 ```powershell
-$app = ".\target\release\slime-next.exe"
+$app = ".\target\release\SlimePanda.exe"
 & $app replay captures/clean.svr
 & $app compare captures/clean.svr captures/stall.svr
 & $app evaluate captures/stall.svr
@@ -70,9 +75,9 @@ Tested on x64 Windows with stable Rust 1.100.1 MSVC and Visual Studio C++ tools.
 
 ```powershell
 .\dev.cmd build --release --locked
-.\dev.cmd test --release --locked
-.\dev.cmd clippy --release --locked --all-targets -- -D warnings
-.\dev.cmd fmt --check
+.\dev.cmd test --workspace --release --locked
+.\dev.cmd clippy --workspace --release --locked --all-targets -- -D warnings
+.\dev.cmd fmt --all --check
 ```
 
 All server, filtering, skeletal math and automated tests are Rust. Motion Lab uses a browser canvas and JavaScript for display and playback. The `.cmd` helper only locates build tools. `tools/Reference.java` is an optional offline comparison harness that calls the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.

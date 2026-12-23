@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_slime-next"))
+    Command::new(env!("CARGO_BIN_EXE_SlimePanda"))
 }
 fn file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("slime-next-{}-{name}.svr", std::process::id()))
@@ -78,5 +78,25 @@ fn broken_input_fails() {
             .status
             .success()
     );
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn standalone_demo_is_branded_and_contains_solved_motion() {
+    let path = file("demo").with_extension("html");
+    assert!(
+        cli()
+            .arg("demo")
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let page = fs::read_to_string(&path).unwrap();
+    assert!(page.contains("Motion Lab · Slime Panda"));
+    assert!(!page.contains("/*SOURCE*/"));
+    assert!(page.contains("const mode='Synthetic'"));
+    assert!(page.contains("\"status\":\"tracking\""));
     fs::remove_file(path).unwrap();
 }

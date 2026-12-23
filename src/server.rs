@@ -37,7 +37,7 @@ pub struct Options {
     /// Print one JSON dashboard snapshot per second
     #[arg(long)]
     json: bool,
-    /// Optional Phase 1 recording, written on a separate worker
+    /// Optional SVN2 recording, written on a separate worker
     #[arg(long)]
     capture: Option<PathBuf>,
 }
@@ -74,7 +74,7 @@ impl Receiver<'_> {
     fn run(
         &self,
         mut registry: crate::registry::Registry,
-        save: mpsc::Sender<crate::registry::Registry>,
+        save: mpsc::SyncSender<crate::registry::Registry>,
     ) -> Result<()> {
         let mut peers = HashMap::<SocketAddr, Peer>::new();
         let mut buf = [0; 65535];
@@ -119,7 +119,7 @@ impl Receiver<'_> {
             let received = Instant::now();
             let us = received.duration_since(self.start).as_micros() as u64;
             let data = &buf[..n];
-            let Ok((mut packet, meta)) = protocol::frame(data, us, 0) else {
+            let Ok(mut packet) = protocol::decode(data, us, 0) else {
                 self.shared.lock().unwrap().malformed += 1;
                 continue;
             };
@@ -132,8 +132,8 @@ impl Receiver<'_> {
                     continue;
                 };
                 if new {
-                    save.send(registry.clone())
-                        .context("registry writer stopped")?;
+                    save.try_send(registry.clone())
+                        .map_err(|_| anyhow::anyhow!("registry writer stopped or queue full"))?;
                 }
                 peers.retain(|_, peer| peer.id != id);
                 peers.insert(addr, Peer { id, ping: None });
@@ -145,6 +145,7 @@ impl Receiver<'_> {
                 continue;
             };
             packet.board = peer.id;
+            let meta = &packet.metadata;
             // Echoes carry the server's sequence zero, outside the board sequence.
             if packet.kind == 10 {
                 if let Some((token, at)) = peer.ping
@@ -169,7 +170,7 @@ impl Receiver<'_> {
                     .boards
                     .entry(peer.id)
                     .or_default()
-                    .ingest(&packet, &meta);
+                    .ingest(&packet, meta);
                 if state.ingress_us.len() < 100_000 {
                     state.ingress_us.push(received.elapsed().as_micros() as u64);
                 }
@@ -204,7 +205,7 @@ fn display(d: Dashboard, roles: &BTreeMap<String, String>, json: bool) {
         print!("\x1b[2J\x1b[H");
     }
     println!(
-        "SlimeVR Next | {:.1}s | {:.1} Hz | ingress p99 {:?} us | malformed {} | recording drops {} | send failures {}",
+        "Slime Panda | {:.1}s | {:.1} Hz | ingress p99 {:?} us | malformed {} | recording drops {} | send failures {}",
         d.elapsed_us as f64 / 1e6,
         d.tick_hz,
         d.ingress_p99_us,
@@ -275,11 +276,12 @@ pub fn run(opts: Options) -> Result<()> {
     let stop = AtomicBool::new(false);
     let start = Instant::now();
     eprintln!(
-        "SlimeVR Next listening on {}. Ctrl+C to stop.",
+        "Slime Panda listening on {}. Ctrl+C to stop.",
         socket.local_addr()?
     );
     thread::scope(|scope| -> Result<()> {
-        let (save, updates) = mpsc::channel();
+        // Each of the 64 slots can trigger at most one discovery save.
+        let (save, updates) = mpsc::sync_channel(crate::registry::MAX_DEVICES);
         let writer = scope.spawn(move || -> Result<()> {
             for data in updates {
                 store.save(&data)?;
@@ -288,6 +290,7 @@ pub fn run(opts: Options) -> Result<()> {
         });
         let (tx, rx) = mpsc::sync_channel(2048);
         let record = capture.as_ref().map(|_| tx);
+        let counters = &shared;
         let disk = scope.spawn(move || -> Result<()> {
             if let Some(mut w) = capture {
                 use std::io::Write;
@@ -299,7 +302,8 @@ pub fn run(opts: Options) -> Result<()> {
                         last = packet.us;
                     }
                 }
-                w.flush()?;
+                let dropped = counters.lock().unwrap().dropped_records;
+                crate::recording::finish(w, dropped)?;
             }
             Ok(())
         });

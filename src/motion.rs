@@ -43,7 +43,7 @@ impl Motion {
         let consistency = (self.velocity.length() / self.mean_speed.max(1e-6)).min(1.);
         self.velocity * consistency.powi(2)
     }
-    pub fn update(&mut self, us: u64, q: Q) {
+    pub fn update(&mut self, us: u64, q: Q, reliable_interval: bool) {
         if self.last.is_some_and(|t| us <= t) {
             return;
         }
@@ -52,7 +52,7 @@ impl Motion {
             self.raw,
         );
         let dt = self.last.map_or(1., |t| (us - t) as f64 / 1e6);
-        if !(0.001..=0.05).contains(&dt) {
+        if !reliable_interval || !(0.001..=0.05).contains(&dt) {
             self.filtered = raw;
             self.velocity = V::ZERO;
             self.mean_speed = 0.;
@@ -107,7 +107,7 @@ mod tests {
             assert!(f.calibrate(i * 10000, if i % 2 == 0 { mount } else { -mount }));
         }
         let turn = Q::from_rotation_y(0.7);
-        f.update(200000, -turn * mount);
+        f.update(200000, -turn * mount, true);
         assert!(turn.angle_between(f.predict(200000, 1.)) < 1e-6);
     }
     #[test]
@@ -116,7 +116,7 @@ mod tests {
         let mut error = 0.;
         for i in 0..500 {
             let q = Q::from_rotation_y(if i % 2 == 0 { 0.01 } else { -0.01 });
-            f.update(i * 10000, q);
+            f.update(i * 10000, q, true);
             if i >= 100 {
                 error += f.predict(i * 10000, 1.).angle_between(Q::IDENTITY).powi(2);
             }
@@ -125,14 +125,28 @@ mod tests {
         println!("stationary alternating 0.01 rad disturbance: RMS {rms:.6} rad");
         assert!(rms < 0.004);
         for i in 0..100 {
-            f.update(6_000_000 + i * 10_000, Q::from_rotation_y(i as f64 * 0.02));
+            f.update(
+                6_000_000 + i * 10_000,
+                Q::from_rotation_y(i as f64 * 0.02),
+                true,
+            );
         }
         let target = Q::from_rotation_y(2.0);
         let filtered = f.predict(7_000_000, 0.);
         let lead = f.predict(7_000_000, 1.);
         assert!(lead.angle_between(target) < filtered.angle_between(target));
         assert!(f.predict(8_000_000, 1.).angle_between(filtered) <= 8.001_f64.to_radians());
-        f.update(8_000_000, Q::IDENTITY);
+        f.update(8_000_000, Q::IDENTITY, true);
         assert_eq!(f.predict(8_000_000, 1.), Q::IDENTITY);
+    }
+    #[test]
+    fn burst_velocity_does_not_leak_into_first_quiet_sample() {
+        let mut f = Motion::default();
+        for i in 0..10 {
+            f.update(i * 2000, Q::from_rotation_y(i as f64 * 0.1), false);
+        }
+        let stop = Q::from_rotation_y(0.9);
+        f.update(28000, stop, true);
+        assert!(f.predict(38000, 1.).angle_between(stop) < 1e-6);
     }
 }

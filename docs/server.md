@@ -5,7 +5,7 @@
 Close SlimeVR Server before using port 6969. Only enable the listener on a trusted private network. Incoming tracker discovery is unauthenticated. This project makes no firewall changes. No credentials or hardware changes are required.
 
 ```powershell
-$app = ".\target\release\slime-next.exe"
+$app = ".\target\release\SlimePanda.exe"
 & $app serve --seconds 120 --capture captures/session-01.svr
 & $app replay captures/session-01.svr
 & $app evaluate captures/session-01.svr
@@ -54,7 +54,7 @@ $jar = 'C:\Program Files (x86)\Steam\steamapps\common\SlimeVR\slimevr.jar'
 $jdk = 'C:\Program Files\Unity\Hub\Editor\6000.7.1f1\Editor\Data\PlaybackEngines\AndroidPlayer\OpenJDK'
 & "$jdk\bin\javac.exe" -proc:none -classpath $jar -d target tools/Reference.java
 & "$(Split-Path $jar)\jre\bin\java.exe" -classpath "target;$jar" Reference
-.\target\release\slime-next.exe wire-bench
+.\target\release\SlimePanda.exe wire-bench
 .\dev.cmd test --release --locked -- --nocapture
 ```
 

@@ -1,6 +1,8 @@
 mod body;
 mod motion;
-mod protocol;
+use panda_protocol as protocol;
+mod recording;
+use recording::{load, output, write};
 mod registry;
 mod report;
 mod server;
@@ -12,8 +14,7 @@ use clap::{Parser, Subcommand};
 use protocol::{Packet, Quat};
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{BufRead, BufReader, BufWriter, Write},
+    io::Write,
     net::{SocketAddrV4, UdpSocket},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -22,17 +23,23 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "SlimeVR Next | real-time tracker server and diagnostics"
+    name = "SlimePanda",
+    about = "Slime Panda | real-time tracker server and diagnostics"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+#[test]
+fn command_groups_are_unique() {
+    use clap::CommandFactory;
+    Cli::command().debug_assert();
+}
 #[derive(Subcommand)]
 enum Command {
     /// Run the tracker server on a trusted private network. Close SlimeVR first.
     Serve(server::Options),
-    /// Reconstruct an SVN1 recording to JSON lines or an interactive HTML replay
+    /// Reconstruct an SVN1 or SVN2 recording to JSON lines or an interactive HTML replay
     Solve(skeleton::Solve),
     /// Generate an interactive synthetic movement demonstration
     Demo { output: PathBuf },
@@ -86,43 +93,6 @@ enum Command {
         baseline: PathBuf,
         candidate: PathBuf,
     },
-}
-
-fn output(path: &Path, sim: bool) -> Result<BufWriter<File>> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut w =
-        BufWriter::new(File::create_new(path).context("creating recording (will not overwrite)")?);
-    writeln!(w, "SVN1 {}", if sim { "sine" } else { "live" })?;
-    Ok(w)
-}
-fn write(w: &mut impl Write, p: &Packet) -> Result<()> {
-    serde_json::to_writer(&mut *w, p)?;
-    writeln!(w)?;
-    Ok(())
-}
-fn load(path: &Path) -> Result<(bool, Vec<Packet>)> {
-    let mut lines = BufReader::new(File::open(path)?).lines();
-    let header = lines.next().context("empty capture")??;
-    ensure!(
-        matches!(header.as_str(), "SVN1 sine" | "SVN1 live"),
-        "unsupported recording"
-    );
-    let mut packets = Vec::new();
-    let mut last = 0;
-    for (i, line) in lines.enumerate() {
-        let mut p: Packet =
-            serde_json::from_str(&line?).with_context(|| format!("line {}", i + 2))?;
-        ensure!(p.us >= last, "time reversed at line {}", i + 2);
-        last = p.us;
-        for (_, q) in &mut p.rotations {
-            *q = protocol::unit(*q)?;
-        }
-        packets.push(p);
-    }
-    ensure!(!packets.is_empty(), "no packets");
-    Ok((header == "SVN1 sine", packets))
 }
 
 fn record(socket: UdpSocket, seconds: u32, path: &Path) -> Result<()> {
@@ -187,16 +157,16 @@ fn record(socket: UdpSocket, seconds: u32, path: &Path) -> Result<()> {
             continue;
         };
         p.board = id;
-        if p.kind == 15 {
-            socket.send_to(&[0, 0, 0, 15, buf[12], buf[13]], addr)?;
+        for &(sensor, status) in &p.metadata.sensors {
+            socket.send_to(&[0, 0, 0, 15, sensor, status], addr)?;
         }
-        if p.kind == 22 {
+        if p.metadata.features {
             socket.send_to(&[0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 3], addr)?;
         }
         samples += p.rotations.len();
         write(&mut w, &p)?;
     }
-    w.flush()?;
+    recording::finish(w, 0)?;
     eprintln!(
         "{} boards, {samples} rotations, {bad} malformed datagrams",
         peers.len()
@@ -315,6 +285,7 @@ fn main() -> Result<()> {
                     write(
                         &mut w,
                         &Packet {
+                            metadata: Default::default(),
                             us,
                             board,
                             seq,
@@ -325,7 +296,7 @@ fn main() -> Result<()> {
                     )?;
                 }
             }
-            w.flush()?;
+            recording::finish(w, 0)?;
         }
         Command::Play { input } => {
             let (_, packets) = load(&input)?;
@@ -357,10 +328,11 @@ fn main() -> Result<()> {
             }
             times.remove(0);
             times.sort_unstable();
-            let median = times[times.len() / 2];
+            let percentile = |p: usize| times[(p * times.len()).div_ceil(100) - 1];
+            let median = percentile(50);
             println!(
                 "{}",
-                serde_json::json!({"packets":p.len(),"runs":runs,"median_ns":median,"p95_ns":times[(95*times.len()).div_ceil(100)-1],"median_ns_per_packet":median as f64/p.len() as f64})
+                serde_json::json!({"packets":p.len(),"runs":runs,"median_ns":median,"p95_ns":percentile(95),"p99_ns":percentile(99),"worst_ns":percentile(100),"median_ns_per_packet":median as f64/p.len() as f64})
             );
         }
         Command::Compare {

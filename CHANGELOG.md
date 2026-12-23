@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.3.5 — local development
+
+- Slime Panda executable, workspace protocol library and themed Motion Lab with keyboard replay.
+- Version 1 device registry with automatic legacy backup. SVN2 capture includes sensor state, battery and an end marker with recording drops. SVN1 remains readable.
+- Suppress prediction on backlog, handle ping echoes and align replay tick boundaries. Add p99 and worst report timings and 32-board loopback coverage.
+
+## Earlier prototype
+
+- `9f9c8a5` — 0.3.0 skeletal solver, motion filtering and Motion Lab.
+- `cb87d90` — persistent tracker server and loopback tests.
+- `5aaeecc` — compatibility research, recording and replay.

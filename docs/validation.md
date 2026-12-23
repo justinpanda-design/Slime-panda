@@ -2,15 +2,21 @@
 
 ## Architecture and scope
 
-`src/protocol.rs` checks wire boundaries and normalizes rotations. `src/main.rs` assigns an ordinal to each peer endpoint, timestamps arrivals from a monotonic clock, writes buffered records and provides the simulator, playback and benchmark commands. `src/report.rs` consumes recorded time deterministically. The simulator enters at the normalized packet boundary. Separate wire tests cover full and compact bundles, malformed data, quaternion validation and a loopback UDP session.
+`crates/panda-protocol` checks wire boundaries and normalizes rotations. `src/main.rs` assigns an ordinal to each peer endpoint in `record` and provides the simulator, playback and benchmark commands. `src/recording.rs` handles persistence. `src/report.rs` consumes recorded time deterministically. The simulator enters at the normalized packet boundary. Separate wire tests cover full and compact bundles, malformed data, quaternion validation and a loopback UDP session.
 
-Each `.svr` starts with `SVN1 live` or `SVN1 sine` and a newline. Each subsequent JSON line represents one decoded datagram:
+Legacy `.svr` files start with `SVN1 live` or `SVN1 sine` and a newline. Each subsequent JSON line represents one decoded datagram:
 
 ```json
 {"us":10000,"board":1,"seq":2,"kind":17,"rotations":[[0,[0,0,0,1]]],"rssi":null}
 ```
 
 `us` is host receive time in microseconds from start. `rotations` contains sensor ID and unit XYZW in device coordinates. Other frame types may give empty rotations. This format intentionally omits acceleration, calibration, raw bytes, HMD/controller poses and wall-clock time. Replay loads the recording into memory. Keep sessions short for now. A peer changing port gets a new ordinal. Match boards across physical runs manually before comparing.
+
+### SVN2 (0.3.5)
+
+New files start with `SVN2 live` or `SVN2 sine`. The same JSON records add `metadata`, for example `{"battery_percent":75.0,"sensors":[[0,2]]}`. Each pair is sensor ID and status (1 means OK). Status changes apply before same-packet rotations in `evaluate` and `solve`. `replay` measures received rotations even when unusable. Ping echoes are excluded from sequence analysis. Neither format includes hardware IDs, anchors, reset events or mounting profiles. Preserve role maps and dimensions separately.
+
+The last line is `END N` followed by a newline. N counts recorder queue drops. Nonzero N causes a warning on stderr; exclude those runs from network-loss comparisons. A missing terminator causes rejection. This detects interrupted writes only; it cannot detect arbitrary edits or upstream loss. Use a timed session to close cleanly. In-memory replay accepts up to 512 MiB, four million packets, lines below 1 MiB, board IDs 1–64 and nondecreasing times. Split longer experiments into separate sessions.
 
 ### Interpreting reports
 
