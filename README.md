@@ -25,6 +25,8 @@ The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom
 
 ## Check the driver protocol offline
 
+For the six-role example, run `.\target\release\SlimePanda.exe stance-check` to measure [synthetic ankle and knee error](docs/solver.md#six-board-stance-check) during a squat and check recovery after one shin stops sending. The bridge still withholds inferred foot rotations.
+
 ```powershell
 .\target\release\SlimePanda.exe bridge-check
 .\target\release\SlimePanda.exe bridge-check --runs 100

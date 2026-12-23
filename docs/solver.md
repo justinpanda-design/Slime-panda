@@ -32,6 +32,14 @@ The replay solver samples the Phase 2 state at virtual 500 Hz and exports at app
 - Quaternion filtering matches signs and changes smoothing based on directionally consistent angular speed. Prediction scales with freshness, limited to a 20 ms horizon and 8° advance. A gap beyond 50 ms resets angular velocity on the next update. Phase 2 freshness limits remain in effect. Prediction does not reconstruct missing observations.
 - Fixed-length chains yield 18 points. The solver constrains torso and head rotation, projects knees onto a hinge with 0–155° flexion, and estimates arm positions from tracked segments or a relaxed posture. The lowest foot defines the floor when no head anchor is present. This approximation cannot measure horizontal travel, airborne height, absolute yaw drift or foot contact. The model does not implement foot locking, automatic long-term drift correction or SteamVR output.
 
+## Six-board stance check
+
+`SlimePanda stance-check` runs locally with six synthetic sensors (hip, chest, both thighs and both shins) and a synthetic headset. The reference motion assumes an upright torso, 44 cm thighs and shins, and fixed ankles 26 cm apart at 8 cm height. From 600 to 2,600 ms, thigh and shin pitches reach +45° and −25° along a squared sine curve. The reference headset moves backward and down to keep both ankles planted. Inputs arrive at 100 Hz; the solver runs at 500 Hz.
+
+The check scores both ankles on every squat tick. Horizontal error is distance in the XZ plane from the known planted point. Height and knee errors are absolute differences from the reference. The regression limits are 2 mm horizontal RMS, 4 mm peak horizontal, 3 mm peak vertical and 0.7° peak knee error. They apply only to this noiseless fixture. No foot locking or filter changes are applied.
+
+After the squat, the left shin skips packets from 2,800 through 2,990 ms. Its final observation at 2,790 ms expires at 2,890 ms. The first returning packet at 3,000 ms has zero confidence; the next timed sample restores eligibility at 3,010 ms. The check requires uninterrupted right ankle and waist eligibility. It evaluates estimated ankle positions internally. The bridge requires a separate foot measurement for foot tracker publication.
+
 ## Optional loopback data channels
 
 ```powershell

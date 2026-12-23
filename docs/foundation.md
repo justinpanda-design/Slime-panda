@@ -62,3 +62,20 @@ On December 23, 2026, the Windows release run passed 45 application tests and on
 Formatting and strict release Clippy passed. Application Control (4551) prevented the bridge library, wire, CLI and server test targets from starting in release. Debug also blocked the application tests; only the protocol test passed there. The standalone executables were blocked, so the CLI flags, codec short-write test and 100-run pipe timings remain unverified in this revision. No policy changes were made.
 
 Next: complete those checks in an approved environment. Keep live registration gated on explicit approval and a plan for stale poses after activation or abrupt disconnection.
+
+## Phase 4 checkpoint: six-board stance and release benchmarks
+
+December 23, 2026, Windows x64. The [stance fixture](solver.md#six-board-stance-check) scored 1,000 ticks with 1.492 mm horizontal RMS, 3.050 mm peak horizontal, 2.344 mm peak height and 0.510° peak knee error. Left ankle eligibility was absent for 120 ms, including 10 ms after packets resumed. Waist and right ankle remained available. This is synthetic reconstruction with ideal mounting and dimensions. Physical drift, noise and contact remain unmeasured.
+
+The release CLI completed 100 measured runs per command below, run separately. Times in milliseconds cover both sessions together (1,200 virtual ticks). Each command checked repeatability against its reference. Pipe timings include the synchronized worker and thread setup. They do not measure motion-to-photon latency.
+
+| `bridge-check --runs 100` options | Median | p95 | p99 | Worst |
+|---|---:|---:|---:|---:|
+| Default | 2.1951 | 2.3389 | 2.4010 | 2.6761 |
+| `--stress` | 2.1521 | 2.2788 | 2.4120 | 2.4283 |
+| `--pipes` | 7.7923 | 9.5253 | 10.4586 | 11.5887 |
+| `--pipes --stress` | 8.0023 | 9.4480 | 10.1546 | 10.1809 |
+
+Both transports received 21,426 bytes and sent 9,964 bytes normally or 8,554 under stress. Stress retained 234 positions, 42 coalesced poses, 78 blocked ticks and 10 ms simulated origin exposure. Live registration remains gated.
+
+Final workspace runs: 53 debug and 7 release tests passed. Application Control (4551) blocked bridge library, wire and server harnesses in both profiles, plus the release application unit harness. All six CLI tests passed in both profiles. Before tightening the stance test tolerances, all 15 bridge application tests passed separately in both profiles. The final release `stance-check` printed identical measurements. Formatting and strict release Clippy passed.

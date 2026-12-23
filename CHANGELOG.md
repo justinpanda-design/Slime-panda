@@ -7,6 +7,7 @@
 - Suppress prediction on backlog, handle ping echoes and align replay tick boundaries. Add p99 and worst report timings and 32-board loopback coverage.
 - Solved JSON frames include segment orientations, their sources and input ages. Increase receive buffers for the larger frames.
 - Added `bridge-check` for isolated protocol-2 sessions, coordinate conversion, anchor expiry, reconnects and synthetic output checks.
+- Added `stance-check` to measure six-board ankle and knee reconstruction during a synthetic squat and verify one-sided shin dropout recovery.
 - Added `bridge-check --stress` for output backpressure, delayed activation, split input and abrupt disconnection. `--pipes` runs either scenario over private anonymous OS pipes.
 - Preserved the original headset observation time through publication, cleared session state on negotiation timeout, and kept blocked invalidations pending while sharing retry capacity with motion.
 

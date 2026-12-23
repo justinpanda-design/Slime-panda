@@ -11,6 +11,7 @@ use panda_bridge::{Device, Event, Position, Status, VERSION, Version, receive, s
 use serde::Serialize;
 use std::io::Write;
 mod pipes;
+pub(crate) mod stance;
 mod transport;
 use transport::Writer;
 
@@ -213,7 +214,9 @@ impl Session {
         })
     }
 
-    fn candidate(&self, now: u64, solved: &Solved, index: usize) -> Option<Pose> {
+    // An ankle position requires the leg chain. Publishing a foot tracker
+    // additionally requires a measured foot orientation.
+    fn joint(&self, now: u64, solved: &Solved, index: usize) -> Option<V> {
         let frame = &solved.frame;
         if !self.negotiated
             || !frame.anchored
@@ -223,15 +226,8 @@ impl Session {
             return None;
         }
         self.inputs[0].fresh(now)?;
-        let (role, joint) = OUTPUTS[index];
-        let usable = |key: &str| {
-            frame.inputs.get(key).is_some_and(|&c| c > 0.)
-                && frame
-                    .input_age_us
-                    .get(key)
-                    .is_some_and(|age| age.saturating_add(now - frame.us) < EXPIRY)
-        };
-        if !usable("hip") || !usable("chest") || !usable(role) {
+        let usable = |key: &str| solved.usable(now, key);
+        if !usable("hip") || !usable("chest") {
             return None;
         }
         if index != 0 {
@@ -244,9 +240,19 @@ impl Session {
                 return None;
             }
         }
+        let point = V::from_array(*frame.joints.get(OUTPUTS[index].1)?);
+        point.is_finite().then_some(point)
+    }
+
+    fn candidate(&self, now: u64, solved: &Solved, index: usize) -> Option<Pose> {
+        let point = self.joint(now, solved, index)?;
+        let role = OUTPUTS[index].0;
+        if index != 0 && !solved.usable(now, role) {
+            return None;
+        }
         let segment = Pose::new(
-            V::from_array(*frame.joints.get(joint)?),
-            Q::from_array(frame.segments.get(role)?.world_xyzw),
+            point,
+            Q::from_array(solved.frame.segments.get(role)?.world_xyzw),
         )
         .ok()?;
         Some(
@@ -275,6 +281,17 @@ impl Session {
     fn close(&mut self, out: &mut impl Write) -> Result<()> {
         std::mem::take(self).writer.disconnect(out)?;
         Ok(())
+    }
+}
+
+impl Solved {
+    fn usable(&self, now: u64, key: &str) -> bool {
+        self.frame.inputs.get(key).is_some_and(|&c| c > 0.)
+            && self
+                .frame
+                .input_age_us
+                .get(key)
+                .is_some_and(|age| age.saturating_add(now.saturating_sub(self.frame.us)) < EXPIRY)
     }
 }
 
@@ -458,16 +475,27 @@ fn mock_input(ms: u64, heading: Q, shift: f64, data: &mut Vec<u8>) -> Result<()>
 }
 
 fn mock_boards(us: u64, boards: &mut [Board], snapshots: &mut Vec<Snapshot>) {
+    sample_boards(us, boards, snapshots, |_| Some(Q::IDENTITY))
+}
+
+fn sample_boards(
+    us: u64,
+    boards: &mut [Board],
+    snapshots: &mut Vec<Snapshot>,
+    rotation: impl Fn(usize) -> Option<Q>,
+) {
     snapshots.clear();
     for (i, b) in boards.iter_mut().enumerate() {
         let board = i as u16 + 1;
-        if us.is_multiple_of(10_000) {
+        if us.is_multiple_of(10_000)
+            && let Some(q) = rotation(i)
+        {
             let packet = crate::Packet {
                 us,
                 board,
                 seq: us / 10_000,
                 kind: 17,
-                rotations: vec![(0, Q::IDENTITY.to_array())],
+                rotations: vec![(0, q.to_array())],
                 rssi: None,
                 metadata: Default::default(),
             };
