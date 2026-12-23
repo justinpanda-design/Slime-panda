@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>0.3.5</Version>
+    <Product>Slime Panda</Product>
+    <Engine>$(MSBuildProjectDirectory)\..\target\release\SlimePanda.exe</Engine>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(Engine)" Link="SlimePanda.exe" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CheckEngine" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(Engine)')" Text="Build the Rust engine with .\dev.cmd build --locked --release first." />
+  </Target>
+</Project>

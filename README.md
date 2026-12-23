@@ -7,11 +7,14 @@ Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint
 - [Phase 2 server, protocol, testing and limits](docs/server.md)
 - [Phase 3 calibration, skeletal solver and Motion Lab](docs/solver.md)
 - [Development plan, review and evidence](docs/foundation.md)
+- [Windows desktop replay](docs/desktop.md) · [Public IMU and optical validation](docs/imu-validation.md)
 - [Registry migration and rollback](docs/registry.md) · [Motion Lab design](docs/design.md) · [SteamVR integration design](docs/steamvr.md)
 
 **Upgrading from SlimeVR Next:** Build `SlimePanda.exe` and update any shortcuts or scripts. The existing checkout and private state directory retain their original names. Opening an unversioned registry creates a backup and migrates it in place. Old SVN1 recordings remain readable. New SVN2 recordings require this build or later.
 
 ## See the skeleton
+
+The [Windows desktop prototype](docs/desktop.md) opens synthetic SVN3 sessions, including built-in six- and eight-board examples. It starts paused. The HTML viewer below works independently of the desktop build.
 
 From this directory on Windows x64, build and generate a standalone demo (see [building](#building) for prerequisites):
 

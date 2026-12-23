@@ -1,0 +1,107 @@
+<Window x:Class="SlimePanda.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:SlimePanda.Desktop"
+        Title="Slime Panda · Motion Lab" Width="1100" Height="776"
+        MinWidth="840" MinHeight="570" WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+        Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"
+        FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True"
+        PreviewKeyDown="KeyPressed" Closing="WindowClosing">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Padding" Value="12,6"/>
+      <Setter Property="MinHeight" Value="34"/>
+    </Style>
+    <Style x:Key="Title" TargetType="TextBlock">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="17"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="22,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <DockPanel>
+      <StackPanel x:Name="Sources" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Click="Six" Content="_Six boards"/>
+        <Button Click="Eight" Content="_Eight boards"/>
+        <Button Click="OpenSession" Content="_Open SVN3…"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal">
+        <Viewbox Width="48" Height="48" Margin="0,0,12,0">
+          <Canvas Width="48" Height="48">
+            <Path Fill="#192C26" Data="M2,16 A8,8 0 1 1 18,16 A8,8 0 1 1 2,16 M30,16 A8,8 0 1 1 46,16 A8,8 0 1 1 30,16"/>
+            <Path Fill="#FFFEFA" Stroke="#192C26" StrokeThickness="2" Data="M5,32 Q9,10 24,10 Q39,10 43,32 Q45,41 24,41 Q3,41 5,32Z"/>
+            <Path Fill="#192C26" Data="M11,26 A5,7 32 1 1 21,26 A5,7 32 1 1 11,26 M27,26 A5,7 -32 1 1 37,26 A5,7 -32 1 1 27,26 M21,31 Q24,29 27,31 Q24,36 21,31Z"/>
+            <Path Fill="#126648" Data="M24,12 Q13,11 15,3 Q24,4 24,12 Q25,2 35,4 Q33,12 24,12"/>
+          </Canvas>
+        </Viewbox>
+        <StackPanel>
+          <TextBlock FontWeight="SemiBold" FontSize="22" Text="Slime Panda"/>
+          <TextBlock Text="Motion Lab   /   Offline synthetic replay"/>
+        </StackPanel>
+      </StackPanel>
+    </DockPanel>
+    <TextBlock Grid.Row="1" x:Name="Notice" Margin="0,12,0,12" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Polite" Text="Opening the six-board example…"/>
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="378"/></Grid.ColumnDefinitions>
+      <Border CornerRadius="12" Background="#132C25" Margin="0,0,18,0" Padding="16">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <DockPanel>
+            <ComboBox x:Name="View" DockPanel.Dock="Right" SelectedIndex="0" MinWidth="112"
+                      AutomationProperties.Name="View angle" SelectionChanged="ViewChanged" Padding="6,4">
+              <ComboBoxItem>Three-quarter</ComboBoxItem><ComboBoxItem>Front</ComboBoxItem><ComboBoxItem>Side</ComboBoxItem>
+            </ComboBox>
+            <TextBlock x:Name="State" Foreground="#D2FAE0" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <local:SkeletonView Grid.Row="1" x:Name="Stage" ClipToBounds="True" Margin="0,6"/>
+          <StackPanel Grid.Row="2">
+            <TextBlock x:Name="Knees" Foreground="White" FontSize="16" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Anchors" Foreground="#D2FAE0" Margin="0,4,0,0" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,10,0">
+          <TextBlock Text="Inputs" Style="{StaticResource Title}"/>
+          <TextBlock Text="Role   /   state   /   receipt age   /   confidence" Margin="0,0,0,6"/>
+          <TextBlock x:Name="Inputs" FontFamily="Consolas" FontSize="13" LineHeight="22"
+                     AutomationProperties.Name="Per-role input diagnostics"/>
+          <Separator Margin="0,12"/>
+          <TextBlock Text="Session changes" Style="{StaticResource Title}"/>
+          <ListBox x:Name="Events" Height="132" SelectionChanged="Jump"
+                   AutomationProperties.Name="Select a change to inspect that frame"/>
+          <Separator Margin="0,12"/>
+          <TextBlock Text="Mock driver · session totals" Style="{StaticResource Title}"/>
+          <TextBlock x:Name="Report" TextWrapping="Wrap" LineHeight="21"/>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+    <StackPanel Grid.Row="3" x:Name="Transport" IsEnabled="False">
+      <DockPanel Margin="0,16,0,12">
+        <TextBlock x:Name="Time" DockPanel.Dock="Right" Margin="16,0,0,0" FontFamily="Consolas" VerticalAlignment="Center"/>
+        <Slider x:Name="Position" Minimum="0" Maximum="1" IsMoveToPointEnabled="True"
+                SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                ValueChanged="Seek" AutomationProperties.Name="Replay frame"/>
+      </DockPanel>
+      <WrapPanel>
+        <Button x:Name="Toggle" Click="Play" Content="_Play" MinWidth="86"/>
+        <Button Click="Back" Content="_Back" ToolTip="Previous frame (Ctrl+Left)"/>
+        <Button Click="Forward" Content="_Forward" ToolTip="Next frame (Ctrl+Right)"/>
+        <Button Click="Change" Content="_Next change"/>
+        <Button Click="Recovery" Content="Next _recovery"/>
+        <ComboBox x:Name="Speed" Width="84" SelectedIndex="1" Padding="6,5"
+                  AutomationProperties.Name="Playback speed" SelectionChanged="SpeedChanged">
+          <ComboBoxItem>0.25×</ComboBoxItem><ComboBoxItem>0.5×</ComboBoxItem>
+          <ComboBoxItem>1×</ComboBoxItem><ComboBoxItem>2×</ComboBoxItem>
+        </ComboBox>
+      </WrapPanel>
+    </StackPanel>
+  </Grid>
+</Window>

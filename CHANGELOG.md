@@ -2,6 +2,9 @@
 
 ## 0.3.5 — local development
 
+- Added a Windows desktop replay client and versioned Rust snapshot stream. Retain solver, input and anchor transitions between 60 Hz samples.
+- Tested partial outages, direction changes hidden by packet loss, stationary suppression and concurrent recorder saturation. Compared gyro and optical motion on three public BROAD trials. The new prediction alternatives remain offline.
+
 - Added synthetic SVN3 sessions with timed anchors, calibration resets, embedded settings and mock driver checks. Motion Lab shows per-role freshness, suppression and recovery.
 - Added Windows console shutdown and optional `serve --profile` timing. Compared a shared-silence prediction strategy offline and retained the existing production predictor after reversal regressions.
 

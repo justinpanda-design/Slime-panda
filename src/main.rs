@@ -41,6 +41,14 @@ fn command_groups_are_unique() {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Stream validated offline snapshots for the Windows desktop client
+    DesktopReplay {
+        /// Local synthetic SVN3 file; omit for the built-in example
+        input: Option<PathBuf>,
+        /// Use the built-in eight-board example
+        #[arg(long, conflicts_with = "input")]
+        feet: bool,
+    },
     /// Write a synthetic SVN3 session with staggered IMUs, anchors, faults and a reset
     SessionDemo {
         output: PathBuf,
@@ -297,6 +305,9 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::DesktopReplay { input, feet } => {
+            bridge::timeline::desktop(input.as_deref(), feet)?
+        }
         Command::SessionDemo { output, feet } => bridge::timeline::demo(&output, feet)?,
         Command::SessionCheck { input, output } => println!(
             "{}",

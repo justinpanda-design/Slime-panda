@@ -12,6 +12,8 @@ use std::{
 };
 
 mod fixture;
+mod snapshots;
+pub(crate) use snapshots::desktop;
 #[cfg(test)]
 mod tests;
 

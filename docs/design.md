@@ -26,6 +26,11 @@ and playback stays at the bottom.
 
 ## Desktop architecture (proposed)
 
+The [first Windows client](desktop.md) implements the replay portion with
+WPF and a private Rust process. This keeps the existing viewer and server
+independent. The live connection, configuration and setup flows below
+remain proposals.
+
 Keep the server independently runnable. It owns device discovery, identity,
 role assignments, capture, timing, calibration and solving. Tracking decides
 freshness and prediction eligibility. The bridge owns driver publication

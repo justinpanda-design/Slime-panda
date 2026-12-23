@@ -258,13 +258,32 @@ wire, three server and one protocol test. Windows Application Control
 blocked the bridge library test executable (4551). Formatting, strict
 release Clippy and the release build passed.
 
+## Desktop replay and independent motion checks
+
+The [Windows client](desktop.md) now reads a versioned synthetic snapshot
+stream. [BROAD validation](imu-validation.md) separates measured gyro
+forecasts from production prediction on decimated optical poses. Raw
+extrapolation won on clean RMS; the production predictor won on all three
+21 ms trials at ±1.5° injected noise per axis. The new blend remains
+experimental. [Outage tests](network-validation.md#what-can-be-known-during-a-reversal)
+now include partial loss, stationary suppression, opposite continuations
+and the cost of earlier expiry. [Recorder stress](server.md#combined-recording-and-motion-lab-stress-tests)
+preserved solver updates under a saturated capture queue.
+
+With `--include-ignored`, debug passed 140 application, 13 CLI and one
+protocol test. Release passed those plus three server and three wire
+tests. Application Control blocked the bridge library in both profiles
+and the debug server and wire targets. After adding noise sensitivity,
+the focused debug BROAD test and full release suite passed the same
+executed checks. Five Python tests, formatting and strict release Clippy
+passed. See the desktop page for the separate DLL execution block.
+
 Remaining work:
 
 1. **Replay completeness.** Define explicit consent and retention controls
    before adding any physical capture of anchors or dimensions.
-2. **Pipeline coverage.** Extend the wire fixture to suppressed stationary
-   updates and independently phased partial outages. Compare
-   against separate arrival and sample clocks. Keep storm recovery and
+2. **Pipeline coverage.** Transfer the simulated suppression and partial
+   outage schedules to synchronized SVN3 sessions. Keep storm recovery and
    sharp reversals as promotion gates for prediction changes.
 3. **Runtime isolation.** Profile the publisher with synthetic recording,
    viewer and slow-consumer workloads before moving serialization or

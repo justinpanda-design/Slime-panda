@@ -6,3 +6,5 @@
 *.etl
 /state/
 *.class
+/desktop/bin/
+/desktop/obj/
