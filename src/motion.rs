@@ -39,9 +39,11 @@ impl Motion {
         self.samples >= 5
     }
     // Alternating errors add to mean speed but cancel in the velocity vector.
+    fn consistency(&self) -> f64 {
+        (self.velocity.length() / self.mean_speed.max(1e-6)).min(1.)
+    }
     fn directed_velocity(&self) -> V {
-        let consistency = (self.velocity.length() / self.mean_speed.max(1e-6)).min(1.);
-        self.velocity * consistency.powi(2)
+        self.velocity * self.consistency().powi(2)
     }
     pub fn update(&mut self, us: u64, q: Q, reliable_interval: bool) {
         if self.last.is_some_and(|t| us <= t) {
@@ -59,11 +61,29 @@ impl Motion {
         } else {
             let change = (raw * self.raw.conjugate()).normalize().to_scaled_axis();
             let speed = (change / dt).clamp_length_max(12.);
-            let weight = 1. - (-dt / 0.014).exp();
+            // Average noisy derivatives longer. With no recent motion,
+            // respond to the first sample at the normal turn rate.
+            let tau = if self.mean_speed < 1e-6 {
+                0.014
+            } else {
+                0.025 - 0.011 * self.consistency()
+            };
+            let weight = 1. - (-dt / tau).exp();
             self.velocity = self.velocity.lerp(speed, weight);
             self.mean_speed += (speed.length() - self.mean_speed) * weight;
-            // Smooth stationary noise, but shorten the time constant on intentional turns.
-            let frequency = (3. + self.directed_velocity().length() * 14.).min(65.);
+            // Lower the cutoff for incoherent jitter. On reversals the
+            // velocity average briefly cancels; a growing orientation error
+            // must still let the filter follow the new direction.
+            let coherence = self.consistency();
+            let speed = self.velocity.length() * coherence.powi(2);
+            // Twice the vector norm is 2*sin(angle/2), sign invariant and
+            // close to radians near the 0.011 rad (~0.63 degree) threshold.
+            let residual = (raw * self.filtered.conjugate()).xyz().length() * 2.;
+            let base = 2. + coherence;
+            // Steady rotations already have a reliable velocity estimate.
+            // Avoid accelerating them twice at lower sample rates.
+            let catch_up = (residual - 0.011) * 1300. * ((1. - coherence) * 4.).min(1.);
+            let frequency = (base + (speed * 14.).max(catch_up)).min(65.);
             let alpha = 1. - (-std::f64::consts::TAU * frequency * dt).exp();
             self.filtered = self
                 .filtered
@@ -123,7 +143,7 @@ mod tests {
         }
         let rms = (error / 400.).sqrt();
         println!("stationary alternating 0.01 rad disturbance: RMS {rms:.6} rad");
-        assert!(rms < 0.004);
+        assert!(rms < 0.001);
         for i in 0..100 {
             f.update(
                 6_000_000 + i * 10_000,
@@ -138,6 +158,40 @@ mod tests {
         assert!(f.predict(8_000_000, 1.).angle_between(filtered) <= 8.001_f64.to_radians());
         f.update(8_000_000, Q::IDENTITY, true);
         assert_eq!(f.predict(8_000_000, 1.), Q::IDENTITY);
+    }
+    #[test]
+    fn turn_reverse_and_stop() {
+        // Synthetic 90 degree/s yaw with abrupt starts, reversal and stop.
+        // Score at solver ticks, including the time between sensor updates.
+        for (period, peak_limit, rms_limit) in [
+            (20_000u64, 3.45, 0.43),
+            (10_000, 1.65, 0.21),
+            (5_000, 1.2, 0.17),
+        ] {
+            let mut motion = Motion::default();
+            let mut peak = 0_f64;
+            let mut rms = 0.;
+            let mut count = 0;
+            for us in (0..1_600_000).step_by(1000) {
+                let angle = |t: u64| {
+                    let t = t.saturating_sub(200_000).min(1_200_000);
+                    (600_000 - t.abs_diff(600_000)) as f64 * std::f64::consts::FRAC_PI_2 / 1e6
+                };
+                let target = Q::from_rotation_y(angle(us));
+                if us % period == 0 {
+                    motion.update(us, target, true);
+                }
+                if us % 2000 == 0 {
+                    let error = motion.predict(us, 1.).angle_between(target).to_degrees();
+                    peak = peak.max(error);
+                    rms += error * error;
+                    count += 1;
+                }
+            }
+            let rms = (rms / f64::from(count)).sqrt();
+            println!("period {period} us: peak {peak:.4} deg, RMS {rms:.4} deg");
+            assert!(peak < peak_limit && rms < rms_limit);
+        }
     }
     #[test]
     fn burst_velocity_does_not_leak_into_first_quiet_sample() {

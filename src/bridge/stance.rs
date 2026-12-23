@@ -156,7 +156,7 @@ fn noise(sample: u64, board: usize) -> Q {
     Q::from_scaled_axis(V::new(axis(), axis(), axis()))
 }
 
-fn lifts(noisy: bool, drifting: bool) -> Result<Lift> {
+fn lifts(noise_offset: Option<u64>, drifting: bool) -> Result<Lift> {
     let mut session = Session::default();
     let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut boards: [Board; 6] = std::array::from_fn(|_| Board::default());
@@ -196,8 +196,8 @@ fn lifts(noisy: bool, drifting: bool) -> Result<Lift> {
                 q = Q::from_rotation_y(YAW_DEG[i].to_radians() * elapsed as f64 / DURATION as f64)
                     * q;
             }
-            if noisy {
-                q *= noise(us / 10_000, i);
+            if let Some(offset) = noise_offset {
+                q *= noise(offset + us / 10_000, i);
             }
             Some(q)
         });
@@ -238,11 +238,23 @@ pub(crate) fn stress() -> Result<Stress> {
     Ok(Stress {
         noise_bound_deg_per_axis: NOISE_DEG,
         final_yaw_deg_by_board: YAW_DEG,
-        clean: lifts(false, false)?,
-        noise: lifts(true, false)?,
-        drift: lifts(false, true)?,
-        combined: lifts(true, true)?,
+        clean: lifts(None, false)?,
+        noise: lifts(Some(0), false)?,
+        drift: lifts(None, true)?,
+        combined: lifts(Some(0), true)?,
     })
+}
+
+#[test]
+fn independent_noise_sequences() -> Result<()> {
+    // Each trial uses 2160 sample indices, including neutral calibration.
+    for offset in [3000, 6000, 9000, 12000] {
+        let r = lifts(Some(offset), false)?;
+        println!("noise offset {offset}: {r:?}");
+        assert!(r.planted_horizontal_rms_mm < 2.5);
+        assert!(r.lifted_ankle_3d_rms_mm < 5.5);
+    }
+    Ok(())
 }
 
 #[test]

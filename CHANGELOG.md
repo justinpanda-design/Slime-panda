@@ -9,6 +9,7 @@
 - Added `bridge-check` for isolated protocol-2 sessions, coordinate conversion, anchor expiry, reconnects and synthetic output checks.
 - Added `stance-check` to measure six-board ankle and knee reconstruction during a synthetic squat and verify one-sided shin dropout recovery.
 - Added `stance-check --stress` to compare planted and lifted ankle errors under repeatable rotation noise and yaw drift.
+- Adjusted orientation smoothing to reduce jitter while retaining response during direction changes. Added 50/100/200 Hz reversal tests and four additional synthetic noise sequences.
 - Added `bridge-check --stress` for output backpressure, delayed activation, split input and abrupt disconnection. `--pipes` runs either scenario over private anonymous OS pipes.
 - Preserved the original headset observation time through publication, cleared session state on negotiation timeout, and kept blocked invalidations pending while sharing retry capacity with motion.
 

@@ -94,3 +94,20 @@ December 23, 2026, Windows x64 release `stance-check --stress`. Each [synthetic 
 For the chosen amplitudes, drift alone produced more lifted ankle RMS error than noise alone, while noise produced more peak knee error. These results establish a baseline for comparing future filter changes. Hardware performance and the relative importance of these effects on physical trackers remain unknown.
 
 Both profiles passed 55 tests each, including exact repeatability within each build and both CLI modes. Windows Application Control (4551) blocked the bridge library, wire and server test executables in each profile. Formatting and strict release Clippy passed.
+
+## Adaptive motion filter
+
+Compared the preceding `a79870b` fixture with the [updated filter](solver.md#geometry-and-configuration) on December 23. Release `stance-check --stress` results in mm:
+
+| Inputs | Planted horizontal RMS / peak | Lifted 3D RMS / peak |
+|---|---:|---:|
+| Clean | 0.045 / 0.395 | 1.517 / 2.354 |
+| Noise | 1.532 / 3.718 | 4.272 / 9.672 |
+| Drift | 2.561 / 4.901 | 5.599 / 13.355 |
+| Both | 2.714 / 6.811 | 6.752 / 16.534 |
+
+Noise-only planted RMS fell 22% and peak fell 40%. Four additional disjoint synthetic noise sequences in debug gave 1.498–1.745 mm planted and 4.244–4.367 mm lifted RMS. Clean and drift-only lifted RMS increased by less than 0.001 mm. Independent yaw drift remains unresolved.
+
+The stationary alternating ±0.01 rad test improved from 0.001289 to 0.000786 rad RMS. For a 90°/s yaw start, reversal and stop sampled by the solver at 500 Hz, angular RMS in degrees fell from 0.4054 to 0.3800 (50 Hz inputs), 0.2069 to 0.1889 (100 Hz), and 0.1534 to 0.1486 (200 Hz). Peak errors were 3.3386°, 1.5636° and 1.0995° respectively. These are deterministic synthetic errors. The tests do not establish headset latency or physical accuracy.
+
+Formatting and strict release Clippy passed. Debug ran 50 passing tests; seven CLI tests failed launching the application under Windows Application Control (4551). Release ran eight passing tests including all CLI checks. The release application unit harness and both profiles' bridge library, wire and server harnesses were blocked.
