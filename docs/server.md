@@ -60,4 +60,4 @@ $jdk = 'C:\Program Files\Unity\Hub\Editor\6000.7.1f1\Editor\Data\PlaybackEngines
 
 ### Remaining validation
 
-No physical tracker session was run. Confirm stationary suppression, sensor count, sustained motion, reconnects and behavior on the actual Wi-Fi network using the [recording protocol](validation.md). Repeat with the installed server separately and synchronized motion references. An eight-hour soak, CPU/memory targets, absolute end-to-end latency and improvements in VRChat remain unverified. No prediction, pose solver, calibration or SteamVR output is included.
+No physical tracker session was run. Confirm stationary suppression, sensor count, sustained motion, reconnects and behavior on the actual Wi-Fi network using the [recording protocol](validation.md). Repeat with the installed server separately and synchronized motion references. An eight-hour soak, CPU/memory targets, absolute end-to-end latency and improvements in VRChat remain unverified. [Phase 3](solver.md) adds optional prediction, calibration and pose solving. The Phase 2 raw orientation output is unchanged.

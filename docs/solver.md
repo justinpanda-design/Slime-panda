@@ -1,0 +1,60 @@
+# Phase 3 · Motion Lab
+
+`slime-next` computes skeletal positions in Rust. The browser displays the resulting frames. An offline HTML export is self-contained and works without a running server. It embeds motion data; keep personal recordings and exports private.
+
+## First live session
+
+1. Close the official server. Use the standalone `serve` command on a trusted private LAN, outside a VR session. Identify which physical tracker corresponds to each `board:sensor` pair by powering boards on one at a time. See [server setup](server.md). Stop the server before saving assignments.
+2. Use `assign` to label each sensor, or copy `examples/six-roles.json` to `state/roles.json` and edit the mapping to match the actual boards. The example is hypothetical. Providing `--roles` replaces registry labels for that run. Map only active sensors. Do not assign a single ankle sensor to both shin and foot.
+3. Start the viewer, then open `http://127.0.0.1:8787/`. The live page is served only on loopback. Use the numeric address as written. Omit `--roles` if using saved assignments.
+
+```powershell
+$app = ".\target\release\slime-next.exe"
+& $app serve --viewer 8787 --roles state/roles.json --seconds 120 --capture captures/body-01.svr
+```
+
+4. Face forward, stand upright with feet parallel and arms at your sides. Hold for at least half a second. Each assigned sensor must have five or more distinct fresh updates. A deviation beyond 3° from the updated mean restarts calibration. `Waiting for sensors` indicates an absent or stale input; inspect the terminal sensor rows. A new board handshake restarts neutral calibration for the mapped skeleton. If the pose is misaligned, return to neutral and restart, or send the reset message below.
+5. Check one leg at a time, then slow knee bends and turns. Watch the active input count and knee angles. A partial pose estimates missing segments from parent orientations. `Signal lost` suppresses the entire skeleton when all inputs are stale. The visualizer centers the camera on the pelvis.
+6. After the timed run, reopen official SlimeVR for normal use. To inspect the recording, run one of:
+
+```powershell
+& $app solve captures/body-01.svr captures/body-01.html --roles state/roles.json
+& $app solve captures/body-01.svr captures/body-01.jsonl --roles state/roles.json
+```
+
+The replay solver samples the Phase 2 state at virtual 500 Hz and exports at approximately 60 Hz. HTML supports up to 180 seconds and JSON lines up to one hour. New filenames are required. Live sensor status, external anchors and reset messages are absent from SVN1 recordings. Use `--skeleton` to capture actual solved frames in an external consumer if needed. Synthetic sine recordings use the six example roles by default. Live captures use `--roles` or the saved registry. Recorder-only IDs are session-local.
+
+## Geometry and configuration
+
+- Supported roles: `hip`, `chest`, `head`, and `left_` / `right_` followed by `thigh`, `shin`, `foot`, `upper_arm`, `forearm`. `waist`, `pelvis`, `hips`, side-specific `upper_leg`, `lower_leg` and `ankle` aliases are accepted. `ankle` means shin. Omit untracked roles.
+- `--dimensions examples/dimensions.json` shows the generic defaults. Override any subset in a separate file, in metres. `hips` and `shoulders` are joint-to-joint widths. `spine` is pelvis to collar, `neck` collar to head center, `ankle` floor to ankle, and `foot` forward toe reach. Body lengths are fixed per run. No official configuration is imported or changed.
+- Coordinates are right-handed, +Y up and −Z forward. Live rotations receive the server's −90° X-axis conversion. Calibration estimates a rest orientation per sensor. Subsequent relative rotations are `world * inverse(rest)`. Neutral alignment assumes consistent world headings. Independent sensor yaw errors still require physical validation.
+- Quaternion filtering matches signs and changes smoothing based on directionally consistent angular speed. Prediction scales with freshness, limited to a 20 ms horizon and 8° advance. A gap beyond 50 ms resets angular velocity on the next update. Phase 2 freshness limits remain in effect. Prediction does not reconstruct missing observations.
+- Fixed-length chains yield 18 points. The solver constrains torso and head rotation, projects knees onto a hinge with 0–155° flexion, and estimates arm positions from tracked segments or a relaxed posture. The lowest foot defines the floor when no head anchor is present. This approximation cannot measure horizontal travel, airborne height, absolute yaw drift or foot contact. The model does not implement foot locking, automatic long-term drift correction or SteamVR output.
+
+## Optional loopback data channels
+
+```powershell
+& $app serve --viewer 8787 --skeleton 6971 --anchors 6972 --roles state/roles.json
+```
+
+`--skeleton` sends one UTF-8 JSON datagram per tick to `127.0.0.1:6971`. It works with or without the browser. Fields: `us` (monotonic host time), `status`, `progress`, `inputs` (role to freshness confidence), `joints` (name to XYZ metres), `knee_deg` (left, right), `anchored`, `hand_ik`. Empty joints indicate no valid body solution. Consumers must expire old data if the stream stops. `--publish` remains the separate raw per-board channel.
+
+`--anchors` accepts local UDP messages in the same coordinate frame. Each message replaces the last one. All fields are optional; refresh targets at least every 100 ms. A head target translates the skeleton so its head matches that point. Each hand target uses analytic two-link inverse kinematics with reach and elbow limits. The upper-arm sensor, if available, guides elbow direction. Example:
+
+```json
+{"head":[0,1.68,0],"left_hand":[-0.32,1.25,-0.35],"right_hand":[0.32,1.25,-0.35]}
+```
+
+Send `{"reset":true}` once while standing neutral to re-zero. No headset or controller driver is connected automatically. The receiver is local and unauthenticated. Stop the server when finished.
+
+## Verification
+
+The release tests cover quaternion sign equivalence, nontrivial mounting, calibration with alternating ±2° readings, turn rejection, bounded prediction, stale data and reconnect, squat geometry, unreachable IK targets, UDP target expiry, the HTTP frame response and recording replay.
+
+- Alternating ±0.01 rad stationary yaw at 100 Hz: predicted RMS 0.001289 rad over 400 post-warmup samples. This is one synthetic noise pattern. It does not establish physical jitter reduction.
+- Ideal 45° thigh and −45° shin: 90° knee flexion, expected pelvis height and grounded toes. A constant-velocity test verifies that bounded lead reduces error at the next 10 ms sample.
+- Six-board 60 s playback: 3,570 of 3,600 output frames solved for both clean and 5% loss plus 2° noise. The first 30 frames are calibration. A 200 ms stall produced 3,563 solved frames, with stale poses suppressed. Counts indicate availability, not accuracy.
+- Motion Lab demo: 12 simulated rotations at 100 Hz over 12 seconds, with marching and a squat. 690 of 720 exported frames have joint positions. No personal motion data is used.
+
+Physical tracker validation, real-world calibration quality, end-to-end latency and comparison with official skeletal results remain outstanding.

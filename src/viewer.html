@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Motion lab · SlimeVR Next</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#2a363d;--mint:#73f3cb;--soft:#9daeb9;--blue:#9bb5ff}
+body{margin:0;background:#0c1217;color:#f3f7f9;font:14px 'Segoe UI',system-ui,sans-serif}
+header,footer,.row,.tools,.key{display:flex;align-items:center;gap:14px}
+header,footer{padding:0 28px;height:74px;background:#11191f}
+header{border-bottom:1px solid var(--line)}
+header strong{font-size:19px;letter-spacing:-.5px}
+header b{color:var(--mint);font-weight:600}
+header svg{width:30px;color:var(--mint)}
+.muted,.key,small{color:var(--soft)}
+.pill,small,.mono,label{font:12px Consolas,monospace;letter-spacing:.04em}
+.pill{border:1px solid #355749;border-radius:24px;background:#142c28;color:var(--mint);padding:6px 12px;margin-left:auto}
+main{display:grid;grid-template-columns:1fr 300px;height:calc(100dvh - 148px);min-height:480px}
+section{position:relative;min-width:0;background:radial-gradient(ellipse at 50% 54%,#1d303b,#0d151c 75%);overflow:hidden}
+canvas{position:absolute;width:100%;height:100%;cursor:grab;touch-action:none}
+canvas:active{cursor:grabbing}
+.tools{position:absolute;left:24px;top:22px;gap:5px}
+button{font:inherit;background:#18232c;color:#c9d4da;padding:8px 14px;border:1px solid #34434d;border-radius:8px;cursor:pointer}
+button:hover,button.active{color:var(--mint);border-color:#5a9789}
+button:focus-visible,input:focus-visible{outline:2px solid white}
+.key{position:absolute;bottom:20px;left:24px;pointer-events:none;font-size:12px;flex-wrap:wrap}
+i{display:inline-block;width:8px;height:8px;background:var(--mint);border-radius:50%;margin-right:6px}
+.blue{background:var(--blue)}.gray{background:#657780}
+aside{background:#11191f;border-left:1px solid var(--line);padding:24px;overflow:auto}
+h1{font-size:24px;letter-spacing:-.6px;margin:0 0 18px;font-weight:600}
+label{color:var(--soft);text-transform:uppercase;display:block;margin:0 0 9px;letter-spacing:.1em}
+.row{justify-content:space-between;margin:10px 0;font-variant-numeric:tabular-nums}
+.metric{font-size:21px;font-weight:500;margin-bottom:5px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+hr{border:0;border-top:1px solid var(--line);margin:22px 0}
+.bar{height:4px;border-radius:5px;background:#263744;overflow:hidden}
+.bar div{background:var(--mint);height:100%;transition:width .08s}
+#hint{line-height:1.55;font-size:13px;margin-bottom:0}
+#inputs{font-size:13px;text-transform:capitalize}
+#inputs span:last-child{color:var(--mint);font:12px Consolas,monospace}
+footer{border-top:1px solid var(--line)}
+#play{width:86px;background:var(--mint);border:0;color:#092421;font-weight:600}
+input{flex:1;min-width:40px;accent-color:var(--mint)}
+#speed{width:74px}
+[hidden]{display:none!important}
+@media(max-width:760px){header,footer{padding:0 14px;gap:8px}header .muted,.key span:last-child{display:none}main{display:flex;flex-direction:column;height:auto}section{height:64dvh;min-height:410px}aside{padding:18px 22px;border:0;overflow:visible}.tools{left:14px;top:12px}.key{left:14px;bottom:10px;gap:9px}footer{position:sticky;bottom:0}button{padding:7px 9px}#time{font-size:11px}h1{font-size:20px}}
+</style>
+<header>
+<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M16 4 5 11v11l11 6 11-6V11L16 4Zm0 24V17L5 11m11 6 11-6"/><circle cx="16" cy="17" r="3" fill="currentColor"/></svg>
+<strong>SlimeVR <b>Next</b></strong><span class="muted">/ &nbsp; Motion lab</span><span id="mode" class="pill"></span>
+</header>
+<main>
+<section>
+<canvas aria-label="Orbitable 3D skeleton"></canvas>
+<div class="tools"><button data-view="0">Front</button><button data-view="1.5708">Side</button><button data-view="0.52" class="active">Orbit</button></div>
+<div class="key"><span><i></i>Sensor driven</span><span><i class="blue"></i>Inferred</span><span>Drag to rotate · Scroll to zoom</span></div>
+</section>
+<aside>
+<label>Body solver</label><h1 id="status">Connecting…</h1>
+<div class="row"><span class="muted">Neutral calibration</span><span id="progress" class="mono"></span></div>
+<div class="bar"><div id="bar"></div></div><p id="hint" class="muted"></p>
+<hr>
+<label>Knee flexion</label><div class="metrics"><div><div class="metric" id="left">—</div><small>LEFT</small></div><div><div class="metric" id="right">—</div><small>RIGHT</small></div></div>
+<hr>
+<div class="row"><label>Sensor confidence</label><small id="count"></small></div>
+<div id="inputs"></div>
+</aside>
+</main>
+<footer><button id="play">Pause</button><input id="seek" type="range" min="0" value="0" aria-label="Replay time"><span class="mono" id="time"></span><button id="speed">1×</button></footer>
+<script>
+/*SOURCE*/
+const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
+const live=mode==='Live',mint='#73f3cb',blue='#9bb5ff',sides=['left','right'];
+$('mode').textContent=mode==='Synthetic'?'Synthetic demo':mode;
+let az=.52,pitch=.16,zoom=1,point=null,current,playing=true,speed=1,elapsed=0,last=performance.now();
+const bones=[['pelvis','spine','hip'],['spine','chest','chest'],['chest','head','head']];
+for(const s of sides){
+ const name=k=>s+'_'+k;
+ bones.push(['pelvis',name('hip'),'hip'],[name('hip'),name('knee'),name('thigh')],[name('knee'),name('ankle'),name('shin')],[name('ankle'),name('toe'),name('foot')],['chest',name('shoulder'),'chest'],[name('shoulder'),name('elbow'),name('upper_arm')],[name('elbow'),name('hand'),name('forearm')]);
+}
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(devicePixelRatio||1,2);
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ const scale=Math.min(w*.54,h*.415)*zoom;
+ const j=current?.joints||{},cx=j.pelvis?.[0]||0,cz=j.pelvis?.[2]||0;
+ function project([x,y,z]){
+   x-=cx;z-=cz;y-=.86;
+   const a=Math.cos(az)*x+Math.sin(az)*z,b=-Math.sin(az)*x+Math.cos(az)*z;
+   const depth=Math.cos(pitch)*b-Math.sin(pitch)*y;
+   const k=scale*5/Math.max(1,5+depth);
+   return [w/2+a*k,h*.505-(Math.cos(pitch)*y+Math.sin(pitch)*b)*k,depth,k];
+ }
+ function line(a,b,c,l){ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.strokeStyle=c;ctx.lineWidth=l;ctx.stroke()}
+ function circle(a,r,c){ctx.beginPath();ctx.arc(a[0],a[1],r,0,2*Math.PI);ctx.fillStyle=c;ctx.fill()}
+ for(let i=-10;i<=10;i++){
+  const v=i*.25,c=i?'#38506166':'#5b7c8d99';
+  line(project([cx+v,0,cz-2.5]),project([cx+v,0,cz+2.5]),c,1);
+  line(project([cx-2.5,0,cz+v]),project([cx+2.5,0,cz+v]),c,1);
+ }
+ if(!j.pelvis)return;
+ ctx.lineCap='round';
+ const segs=bones.map(([a,b,r])=>[project(j[a]),project(j[b]),current.inputs[r]!=null?mint:blue,b]);
+ segs.sort((a,b)=>b[0][2]+b[1][2]-a[0][2]-a[1][2]);
+ for(const [a,b,c,name] of segs){
+  const l=Math.max(3,b[3]*.032);line(a,b,'#0b161e',l+5);line(a,b,c,l);
+  const r=name==='head'?b[3]*.092:l*.95;
+  circle(b,r+2,'#08151c');circle(b,r,c);circle(b,r*.62,'#15252f');
+ }
+ circle(project(j.pelvis),scale*.038,mint);
+}
+function show(f){
+ current=f;
+ const state=f?.status||'offline';
+ $('status').textContent=({waiting:'Waiting for sensors',moving:'Hold still',calibrating:'Calibrating',tracking:'Tracking',partial:'Partial tracking',lost:'Signal lost',offline:'Disconnected'})[state];
+ const percent=Math.round((f?.progress||0)*100)+'%';
+ $('bar').style.width=percent;$('progress').textContent=percent;
+ $('hint').textContent=!f?'Waiting for the local server.':state==='lost'?'No fresh orientations. Check the tracker connection.':!f.joints.head?'Stand straight with feet forward and arms relaxed at your sides.':(f.anchored?'Head position anchored.':'Floor-relative position.')+' '+(f.hand_ik.some(Boolean)?'Hand targets active.':'Untracked limbs follow the body model.');
+ const entries=Object.entries(f?.inputs||{});
+ $('count').textContent=entries.length+' active';
+ $('inputs').replaceChildren(...entries.map(([name,v])=>{
+   const row=document.createElement('div');row.className='row';
+   const a=document.createElement('span'),b=document.createElement('span');
+   a.textContent=name.replaceAll('_',' ');b.textContent=Math.round(v*100)+'%';row.append(a,b);return row;
+ }));
+ sides.forEach((s,i)=>$(s).textContent=f?.joints.head?f.knee_deg[i].toFixed(1)+'°':'—');
+ draw();
+}
+function clock(ms){const n=Math.floor(ms/1000);return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')+'.'+Math.floor(ms%1000/100)}
+const duration=live?0:Math.max(1,(frames.at(-1).us-frames[0].us)/1000);
+function seek(ms){
+ elapsed=ms;$('seek').value=ms;
+ $('time').textContent=clock(ms)+' / '+clock(duration);
+ const f=frames[Math.round(ms/duration*(frames.length-1))];if(f!==current)show(f);
+}
+if(live){
+ for(const id of ['seek','play','speed'])$(id).hidden=true;
+ async function poll(){
+  try{const f=await (await fetch('/frame',{cache:'no-store',signal:AbortSignal.timeout(1000)})).json();show(f);$('time').textContent='Session  '+clock((f?.us||0)/1000)}
+  catch{show(null)}
+  setTimeout(poll,24);
+ }
+ poll();
+}else{
+ $('seek').max=duration;$('seek').oninput=e=>seek(+e.target.value);
+ $('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'Pause':'Play'};
+ $('speed').onclick=()=>{speed=speed===1?2:speed===2?.25:speed*2;$('speed').textContent=speed+'×'};
+ function animate(now){if(playing)seek((elapsed+(now-last)*speed)%duration);last=now;requestAnimationFrame(animate)}
+ seek(0);requestAnimationFrame(animate);
+}
+document.querySelectorAll('[data-view]').forEach(el=>el.onclick=()=>{
+ document.querySelector('.active')?.classList.remove('active');el.classList.add('active');
+ az=+el.dataset.view;pitch=az===.52?.16:.06;zoom=1;draw();
+});
+canvas.onpointerdown=e=>{point=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)};
+canvas.onpointermove=e=>{if(!point)return;az+=(e.clientX-point[0])*.01;pitch=Math.min(1.2,Math.max(-.25,pitch+(e.clientY-point[1])*.008));point=[e.clientX,e.clientY];document.querySelector('.active')?.classList.remove('active');document.querySelector('[data-view="0.52"]').classList.add('active');draw()};
+canvas.onlostpointercapture=()=>point=null;
+canvas.onwheel=e=>{e.preventDefault();zoom=Math.min(2.5,Math.max(.5,zoom*Math.exp(-e.deltaY*.001)));draw()};
+new ResizeObserver(draw).observe(canvas);
+</script>
+</html>

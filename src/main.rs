@@ -1,8 +1,12 @@
+mod body;
+mod motion;
 mod protocol;
 mod registry;
 mod report;
 mod server;
+mod skeleton;
 mod tracking;
+mod viewer;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use protocol::{Packet, Quat};
@@ -28,6 +32,10 @@ struct Cli {
 enum Command {
     /// Run the tracker server on a trusted private network. Close SlimeVR first.
     Serve(server::Options),
+    /// Reconstruct an SVN1 recording to JSON lines or an interactive HTML replay
+    Solve(skeleton::Solve),
+    /// Generate an interactive synthetic movement demonstration
+    Demo { output: PathBuf },
     /// Set a saved sensor role while the server is stopped. Use '-' to clear it.
     Assign {
         board: u16,
@@ -252,6 +260,8 @@ fn loopback_tracker() {
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Solve(args) => skeleton::replay(args)?,
+        Command::Demo { output } => skeleton::demo(&output)?,
         Command::WireBench => tracking::wire_bench()?,
         Command::Serve(opts) => server::run(opts)?,
         Command::Assign {

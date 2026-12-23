@@ -1,0 +1,12 @@
+{
+  "hips": 0.26,
+  "shoulders": 0.38,
+  "spine": 0.52,
+  "neck": 0.21,
+  "thigh": 0.44,
+  "shin": 0.44,
+  "upper_arm": 0.30,
+  "forearm": 0.27,
+  "ankle": 0.08,
+  "foot": 0.18
+}

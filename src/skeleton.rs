@@ -1,0 +1,359 @@
+use crate::{
+    body::{self, Anchors, Dimensions, Frame, ROLES},
+    motion::Motion,
+    protocol::{Metadata, Packet},
+    tracking::{Board, Snapshot, TICK},
+    viewer,
+};
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use glam::DQuat as Q;
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
+
+type Roles = BTreeMap<String, String>;
+
+#[derive(Args)]
+pub struct Solve {
+    input: PathBuf,
+    output: PathBuf,
+    /// Use the assignments in this registry directory
+    #[arg(long)]
+    state: Option<PathBuf>,
+    #[command(flatten)]
+    config: Config,
+}
+#[derive(Args, Default)]
+pub struct Config {
+    /// Optional JSON object mapping "board:sensor" to role
+    #[arg(long)]
+    roles: Option<PathBuf>,
+    /// Optional JSON body dimensions in metres
+    #[arg(long)]
+    dimensions: Option<PathBuf>,
+}
+struct Channel {
+    id: u16,
+    sensor: u8,
+    index: usize,
+    motion: Motion,
+    epoch: Option<u64>,
+}
+pub struct Solver {
+    channels: Vec<Channel>,
+    dims: Dimensions,
+    started: Option<u64>,
+    ready: bool,
+    axes: Q,
+}
+
+fn role(s: &str) -> Option<usize> {
+    match s.to_ascii_lowercase().as_str() {
+        "hips" | "pelvis" | "waist" => Some(0),
+        "left_upper_leg" => Some(2),
+        "right_upper_leg" => Some(3),
+        "left_lower_leg" | "left_ankle" => Some(4),
+        "right_lower_leg" | "right_ankle" => Some(5),
+        name => ROLES.iter().position(|&r| r == name),
+    }
+}
+
+impl Solver {
+    pub fn build(config: &Config, defaults: &Roles, synthetic: bool) -> Result<Self> {
+        let roles: Roles = if let Some(path) = &config.roles {
+            serde_json::from_reader(File::open(path)?)?
+        } else {
+            defaults.clone()
+        };
+        let dims = if let Some(path) = &config.dimensions {
+            serde_json::from_reader(File::open(path)?)?
+        } else {
+            Dimensions::default()
+        };
+        dims.validate()?;
+        let mut channels = Vec::<Channel>::new();
+        for (key, name) in &roles {
+            let (board, sensor) = key
+                .split_once(':')
+                .context("expected board:sensor in role map")?;
+            let index =
+                role(name).with_context(|| format!("unknown role {name}: see docs/solver.md"))?;
+            ensure!(
+                !channels.iter().any(|c| c.index == index),
+                "two trackers assigned to {name}"
+            );
+            let id = board.parse()?;
+            let sensor = sensor.parse()?;
+            ensure!(
+                id > 0 && !channels.iter().any(|c| c.id == id && c.sensor == sensor),
+                "invalid or duplicate tracker {key}"
+            );
+            channels.push(Channel {
+                id,
+                sensor,
+                index,
+                motion: Motion::default(),
+                epoch: None,
+            });
+        }
+        ensure!(
+            !channels.is_empty(),
+            "assign roles first or supply --roles mapping.json"
+        );
+        let axes = if synthetic {
+            Q::IDENTITY
+        } else {
+            Q::from_rotation_x(-std::f64::consts::FRAC_PI_2)
+        };
+        Ok(Self {
+            channels,
+            dims,
+            started: None,
+            ready: false,
+            axes,
+        })
+    }
+    fn reset(&mut self) {
+        self.ready = false;
+        self.started = None;
+        for c in &mut self.channels {
+            c.motion = Motion::default();
+        }
+    }
+    pub fn step(&mut self, us: u64, boards: &[Snapshot], anchors: Anchors) -> Frame {
+        let mut frame = Frame::new(us);
+        let mut samples = [None; 13];
+        let mut changed = anchors.reset;
+        for c in &mut self.channels {
+            let Some(b) = boards.iter().find(|b| b.board == c.id) else {
+                continue;
+            };
+            let epoch = b.stats.reconnects;
+            if c.epoch.replace(epoch).is_some_and(|e| e != epoch) {
+                changed = true;
+            }
+            let Some(p) = b.poses.iter().find(|p| p.sensor == c.sensor) else {
+                continue;
+            };
+            if let (Some(q), Some(age)) = (p.xyzw, p.age_us) {
+                samples[c.index] = Some((
+                    us.saturating_sub(age),
+                    (self.axes * Q::from_array(q)).normalize(),
+                    p.confidence,
+                ));
+                frame.inputs.insert(ROLES[c.index], p.confidence);
+            }
+        }
+        if changed {
+            self.reset();
+        }
+        let all = frame.inputs.len() == self.channels.len();
+        if !self.ready {
+            if !all {
+                self.reset();
+                frame.status = "waiting";
+                return frame;
+            }
+            let start = *self.started.get_or_insert(us);
+            for c in &mut self.channels {
+                let (at, q, _) = samples[c.index].unwrap();
+                if !c.motion.calibrate(at, q) {
+                    self.reset();
+                    frame.status = "moving";
+                    return frame;
+                }
+            }
+            frame.progress = ((us - start) as f64 / 500000.).min(1.);
+            if frame.progress < 1. || !self.channels.iter().all(|c| c.motion.ready()) {
+                return frame;
+            }
+            self.ready = true;
+        }
+        frame.progress = 1.;
+        if frame.inputs.is_empty() {
+            frame.status = "lost";
+            return frame;
+        }
+        frame.status = if all { "tracking" } else { "partial" };
+        let mut rot = [None; 13];
+        for c in &mut self.channels {
+            if let Some((at, q, confidence)) = samples[c.index] {
+                c.motion.update(at, q);
+                rot[c.index] = Some(c.motion.predict(us, confidence));
+            }
+        }
+        body::solve(&mut frame, &rot, self.dims, anchors);
+        frame
+    }
+}
+
+fn synthetic_roles(count: usize) -> Roles {
+    ROLES
+        .iter()
+        .take(count)
+        .enumerate()
+        .map(|(i, role)| (format!("{}:0", i + 1), role.to_string()))
+        .collect()
+}
+
+#[test]
+fn stale_and_reconnect_require_fresh_data() {
+    let mut solver = Solver::build(&Config::default(), &synthetic_roles(2), false).unwrap();
+    let mut boards = [Board::default(), Board::default()];
+    let mut snapshots = Vec::new();
+    let mut packet = Packet {
+        us: 0,
+        seq: 0,
+        kind: 17,
+        board: 1,
+        rotations: vec![(0, [0., 0., 0., 1.])],
+        rssi: None,
+    };
+    for i in 0..=65 {
+        snapshots.clear();
+        packet.us = i * 10000;
+        packet.seq = i;
+        for (idx, b) in boards.iter_mut().enumerate() {
+            if i <= 50 || idx == 0 {
+                b.ingest(&packet, &Metadata::default());
+            }
+            snapshots.push(b.snapshot(idx as u16 + 1, packet.us));
+        }
+        let f = solver.step(packet.us, &snapshots, Anchors::default());
+        if i == 50 {
+            assert_eq!(f.status, "tracking");
+        }
+        if i == 65 {
+            assert_eq!(f.status, "partial");
+            assert!(!f.inputs.contains_key("chest"));
+        }
+    }
+    packet.kind = 3;
+    packet.rotations.clear();
+    packet.us += 10000;
+    boards[0].ingest(&packet, &Metadata::default());
+    snapshots[0] = boards[0].snapshot(1, packet.us);
+    let f = solver.step(packet.us, &snapshots, Anchors::default());
+    assert_eq!(f.status, "waiting");
+    assert!(f.joints.is_empty());
+}
+pub fn replay(args: Solve) -> Result<()> {
+    let (sim, p) = crate::load(&args.input)?;
+    let roles = if sim {
+        synthetic_roles(6)
+    } else if args.config.roles.is_some() {
+        Roles::new()
+    } else {
+        crate::registry::Store::open(args.state)?.1.roles
+    };
+    let solver = Solver::build(&args.config, &roles, sim)?;
+    export(solver, &p, &args.output, sim)
+}
+
+fn export(mut solver: Solver, p: &[Packet], path: &Path, synthetic: bool) -> Result<()> {
+    let html = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html"));
+    let first = p[0].us;
+    let last = p.last().unwrap().us;
+    ensure!(last - first <= 3_600_000_000, "maximum replay is one hour");
+    ensure!(
+        !html || last - first <= 180_000_000,
+        "HTML limited to 180 seconds; use .jsonl for longer runs"
+    );
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut w = BufWriter::new(File::create_new(path).context("choose a new output filename")?);
+    if html {
+        viewer::begin(&mut w, synthetic)?;
+    }
+    let mut boards = BTreeMap::<u16, Board>::new();
+    let mut cursor = 0;
+    let mut written = 0;
+    let mut solved = 0;
+    let mut next = first;
+    let end = last.saturating_add(TICK * 2);
+    for us in (first..=end).step_by(TICK as usize) {
+        while cursor < p.len() && p[cursor].us <= us {
+            let packet = &p[cursor];
+            boards
+                .entry(packet.board)
+                .or_default()
+                .ingest(packet, &Metadata::default());
+            cursor += 1;
+        }
+        let snapshots = boards
+            .iter_mut()
+            .map(|(&id, b)| b.snapshot(id, us))
+            .collect::<Vec<_>>();
+        let f = solver.step(us, &snapshots, Anchors::default());
+        if us < next {
+            continue;
+        }
+        if html && written > 0 {
+            write!(w, ",")?;
+        }
+        serde_json::to_writer(&mut w, &f)?;
+        writeln!(w)?;
+        solved += usize::from(!f.joints.is_empty());
+        written += 1;
+        next = first.saturating_add(written * 1_000_000 / 60);
+    }
+    if html {
+        viewer::end(&mut w)?;
+    }
+    w.flush()?;
+    eprintln!("{solved}/{written} frames solved: {}", path.display());
+    ensure!(
+        solved > 0,
+        "no calibrated pose; check assignments and hold still for half a second"
+    );
+    Ok(())
+}
+
+pub fn demo(path: &Path) -> Result<()> {
+    let solver = Solver::build(&Config::default(), &synthetic_roles(12), true)?;
+    let mut packets = Vec::new();
+    for i in 0..1200 {
+        let t = i as f64 / 100.;
+        let cycle = (t - 1.).max(0.) * std::f64::consts::PI;
+        let march = if t < 7. { cycle.sin() } else { 0. };
+        let squat = if t >= 7. {
+            0.5 - 0.5 * ((t - 7.) * std::f64::consts::TAU / 5.).cos()
+        } else {
+            0.
+        };
+        let yaw = Q::from_rotation_y(0.40 * (cycle / 2.).sin());
+        let pitch = [
+            0.,
+            -0.32 * squat,
+            0.82 * squat + 0.86 * march.max(0.),
+            0.82 * squat + 0.86 * (-march).max(0.),
+            -0.82 * squat - 0.4 * march.max(0.),
+            -0.82 * squat - 0.4 * (-march).max(0.),
+            0.,
+            0.,
+            1.3 * squat - 0.55 * march,
+            1.3 * squat + 0.55 * march,
+            1.45 * squat - 0.55 * march + 0.35 * march.abs(),
+            1.45 * squat + 0.55 * march + 0.35 * march.abs(),
+        ];
+        for (j, a) in pitch.into_iter().enumerate() {
+            let q = yaw * Q::from_rotation_x(a);
+            packets.push(Packet {
+                board: j as u16 + 1,
+                seq: i + 1,
+                us: i * 10_000,
+                kind: 17,
+                rotations: vec![(0, q.to_array())],
+                rssi: None,
+            });
+        }
+    }
+    export(solver, &packets, path, true)
+}

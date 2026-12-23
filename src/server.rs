@@ -21,6 +21,8 @@ use std::{
 
 #[derive(Args)]
 pub struct Options {
+    #[command(flatten)]
+    body: crate::viewer::Options,
     #[arg(long, default_value = "0.0.0.0:6969")]
     bind: SocketAddrV4,
     /// Optional UDP port for latest JSON poses on 127.0.0.1
@@ -250,6 +252,8 @@ pub fn run(opts: Options) -> Result<()> {
         .context("UDP bind failed; check the official server is closed")?;
     let (store, registry) = Store::open(opts.state)?;
     let roles = &registry.roles;
+    let mut skeleton =
+        crate::viewer::Live::new(&opts.body, roles, socket.local_addr()?.port(), opts.publish)?;
     let publisher = opts
         .publish
         .map(|port| -> Result<_> {
@@ -345,6 +349,11 @@ pub fn run(opts: Options) -> Result<()> {
             let (malformed, dropped_records, send_errors) =
                 (state.malformed, state.dropped_records, state.send_errors);
             drop(state);
+            if let Some(model) = &mut skeleton
+                && !model.update(us, &snapshots)
+            {
+                shared.lock().unwrap().send_errors += 1;
+            }
             if let Some((sock, addr)) = &publisher {
                 for b in &snapshots {
                     if b.poses.is_empty() {

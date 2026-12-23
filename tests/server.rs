@@ -1,8 +1,8 @@
 use serde_json::Value;
 use std::{
     fs,
-    io::{BufRead, BufReader},
-    net::UdpSocket,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream, UdpSocket},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -45,10 +45,19 @@ fn start(dir: &std::path::Path, seconds: u32, extra: &[&str]) -> (std::process::
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    BufReader::new(child.stderr.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    loop {
+        line.clear();
+        assert!(
+            log.read_line(&mut line).unwrap() > 0,
+            "server failed to start"
+        );
+        if line.starts_with("SlimeVR Next listening") {
+            break;
+        }
+        assert!(line.starts_with("Skeleton viewer:"), "{line}");
+    }
     let port = line
         .split_whitespace()
         .nth(4)
@@ -60,6 +69,111 @@ fn start(dir: &std::path::Path, seconds: u32, extra: &[&str]) -> (std::process::
         .parse()
         .unwrap();
     (child, port)
+}
+
+#[test]
+fn live_solver_and_replay() {
+    let dir = std::env::temp_dir().join(format!("slime-body-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let roles = dir.join("map.json");
+    fs::write(&roles, r#"{"1:0":"hip"}"#).unwrap();
+    let capture = dir.join("run.svr");
+    let observer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    observer
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let anchors = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let input = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let http = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (child, port) = start(
+        &dir,
+        2,
+        &[
+            "--capture",
+            capture.to_str().unwrap(),
+            "--roles",
+            roles.to_str().unwrap(),
+            "--skeleton",
+            &observer.local_addr().unwrap().port().to_string(),
+            "--viewer",
+            &http.port().to_string(),
+            "--anchors",
+            &input.port().to_string(),
+        ],
+    );
+    let sock = tracker(port, 7);
+    let mut rot = [0; 19];
+    rot[1] = 1;
+    rot[14] = 63;
+    rot[15] = 128;
+    let mut buf = [0; 8192];
+    let mut tracked = false;
+    let mut released = false;
+    let mut lost = false;
+    let mut i = 0;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1600) {
+        let t = start.elapsed().as_millis();
+        if t >= i * 10 && t < 1150 {
+            send(&sock, i as u64, 17, &rot);
+            i += 1;
+            if t < 850 {
+                anchors
+                    .send_to(
+                        br#"{"head":[0,1.7,0],"left_hand":[-0.25,1.35,-0.35]}"#,
+                        input,
+                    )
+                    .unwrap();
+            }
+        }
+        let n = observer.recv(&mut buf).unwrap();
+        let f: Value = serde_json::from_slice(&buf[..n]).unwrap();
+        if f["status"] == "tracking" {
+            assert_eq!(f["joints"].as_object().unwrap().len(), 18);
+            if f["anchored"] == true {
+                tracked = true;
+                assert_eq!(f["hand_ik"][0], true);
+                assert!((f["joints"]["head"][1].as_f64().unwrap() - 1.7).abs() < 1e-9);
+            } else if tracked {
+                released = true;
+            }
+        }
+        if f["status"] == "lost" {
+            lost = true;
+            break;
+        }
+    }
+    assert!(tracked && released && lost);
+    let mut stream = TcpStream::connect(http).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    write!(stream, "GET /frame HTTP/1.1\r\nHost: {http}\r\n\r\n").unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200"));
+    let frame: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(frame["us"].is_number());
+    finish(child);
+    let output = dir.join("skeleton.jsonl");
+    let solve = cli()
+        .arg("solve")
+        .arg(&capture)
+        .arg(&output)
+        .arg("--roles")
+        .arg(&roles)
+        .output()
+        .unwrap();
+    assert!(solve.status.success(), "{:?}", solve.stderr);
+    let file = fs::read_to_string(output).unwrap();
+    assert!(file.contains("\"status\":\"tracking\""));
+    fs::remove_dir_all(dir).unwrap();
 }
 fn finish(child: std::process::Child) -> Value {
     let out = child.wait_with_output().unwrap();

@@ -1,10 +1,22 @@
-# SlimeVR Next — Rust tracker server 0.2.0
+# SlimeVR Next — Rust tracking engine 0.3.0
 
-Independent Windows prototype. Receives SlimeVR tracker data, publishes latest orientations, records and replays motion. SteamVR output and skeletal solving are future phases. This program does not write tracker settings or flash firmware.
+Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint skeleton, publishes orientations and joint positions, and records and replays motion. SteamVR output is a future phase. This program does not write tracker settings or flash firmware.
 
 - [Upstream audit and hardware compatibility](docs/audit.md)
 - [Architecture, measurements and next experiments](docs/validation.md)
 - [Phase 2 server, protocol, testing and limits](docs/server.md)
+- [Phase 3 calibration, skeletal solver and Motion Lab](docs/solver.md)
+
+## See the skeleton
+
+Open `captures/Motion-Lab.html` on this PC. To generate a new standalone demo from a release build:
+
+```powershell
+.\target\release\slime-next.exe demo captures/demo.html
+Start-Process captures/demo.html
+```
+
+The example shows synthetic marching and a squat. Drag to rotate, scroll to zoom, and scrub to inspect knee flexion. For a live session, first identify boards and assign sensor roles as described in [the solver guide](docs/solver.md).
 
 ## Real-time server
 
@@ -63,4 +75,4 @@ Tested on x64 Windows with stable Rust 1.100.1 MSVC and Visual Studio C++ tools.
 .\dev.cmd fmt --check
 ```
 
-All server logic and automated tests are Rust. The `.cmd` helper only locates build tools. `tools/Reference.java` is an optional offline comparison harness that calls the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.
+All server, filtering, skeletal math and automated tests are Rust. Motion Lab uses a browser canvas and JavaScript for display and playback. The `.cmd` helper only locates build tools. `tools/Reference.java` is an optional offline comparison harness that calls the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.
