@@ -1,0 +1,335 @@
+mod protocol;
+mod report;
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use protocol::{Packet, Quat};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufRead, BufReader, BufWriter, Write},
+    net::{SocketAddrV4, UdpSocket},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "SlimeVR Next | offline diagnostics and standalone UDP recording"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Standalone tracker endpoint. Close SlimeVR Server first. Use a trusted private LAN.
+    Record {
+        output: PathBuf,
+        #[arg(long, default_value = "0.0.0.0:6969")]
+        bind: SocketAddrV4,
+        #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u32).range(1..=3600))]
+        seconds: u32,
+    },
+    /// Six simulated boards, 100 Hz. First 2 seconds still, then sinusoidal yaw.
+    Simulate {
+        output: PathBuf,
+        #[arg(long,default_value_t=10,value_parser=clap::value_parser!(u32).range(3..=600))]
+        seconds: u32,
+        /// Omit every Nth packet per board; 0 disables loss
+        #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=1_000_000))]
+        drop_every: u64,
+        /// Peak deterministic angular disturbance
+        #[arg(long, default_value_t = 0.0)]
+        noise_deg: f64,
+        /// Hold traffic at 2.5 seconds, then release queued packets together
+        #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=400))]
+        stall_ms: u64,
+    },
+    /// Analyze in arrival order using recorded time; writes JSON to stdout
+    Replay { input: PathBuf },
+    /// Play normalized datagrams to stdout in real time, as JSON lines
+    Play { input: PathBuf },
+    /// Repeat in-memory analysis, excluding disk and JSON decoding
+    Bench {
+        input: PathBuf,
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=1000))]
+        runs: u32,
+    },
+    /// Compare matched clean and impaired runs by board and sensor
+    Compare {
+        baseline: PathBuf,
+        candidate: PathBuf,
+    },
+}
+
+fn output(path: &Path, sim: bool) -> Result<BufWriter<File>> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut w =
+        BufWriter::new(File::create_new(path).context("creating recording (will not overwrite)")?);
+    writeln!(w, "SVN1 {}", if sim { "sine" } else { "live" })?;
+    Ok(w)
+}
+fn write(w: &mut impl Write, p: &Packet) -> Result<()> {
+    serde_json::to_writer(&mut *w, p)?;
+    writeln!(w)?;
+    Ok(())
+}
+fn load(path: &Path) -> Result<(bool, Vec<Packet>)> {
+    let mut lines = BufReader::new(File::open(path)?).lines();
+    let header = lines.next().context("empty capture")??;
+    ensure!(
+        matches!(header.as_str(), "SVN1 sine" | "SVN1 live"),
+        "unsupported recording"
+    );
+    let mut packets = Vec::new();
+    let mut last = 0;
+    for (i, line) in lines.enumerate() {
+        let mut p: Packet =
+            serde_json::from_str(&line?).with_context(|| format!("line {}", i + 2))?;
+        ensure!(p.us >= last, "time reversed at line {}", i + 2);
+        last = p.us;
+        for (_, q) in &mut p.rotations {
+            *q = protocol::unit(*q)?;
+        }
+        packets.push(p);
+    }
+    ensure!(!packets.is_empty(), "no packets");
+    Ok((header == "SVN1 sine", packets))
+}
+
+fn record(socket: UdpSocket, seconds: u32, path: &Path) -> Result<()> {
+    socket.set_read_timeout(Some(Duration::from_millis(50)))?;
+    let mut peers = HashMap::new();
+    let mut buf = [0; 65535];
+    let mut w = output(path, false)?;
+    eprintln!("Listening on {} for {seconds}s", socket.local_addr()?);
+    let start = Instant::now();
+    let mut heartbeat = start;
+    let mut status = start;
+    let (mut bad, mut samples) = (0, 0);
+    while start.elapsed() < Duration::from_secs(seconds.into()) {
+        if heartbeat.elapsed() >= Duration::from_millis(500) {
+            let mut beat = [0; 12];
+            beat[3] = 1;
+            for addr in peers.keys() {
+                socket.send_to(&beat, addr)?;
+            }
+            heartbeat = Instant::now();
+            w.flush()?;
+            if status.elapsed() >= Duration::from_secs(5) {
+                eprintln!(
+                    "{}s: {} boards, {samples} rotations, {bad} malformed",
+                    start.elapsed().as_secs(),
+                    peers.len()
+                );
+                status = Instant::now();
+            }
+        }
+        let (n, addr) = match socket.recv_from(&mut buf) {
+            Ok(x) => x,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let us = start.elapsed().as_micros() as u64;
+        let Ok(mut p) = protocol::decode(&buf[..n], us, 0) else {
+            bad += 1;
+            continue;
+        };
+        if p.kind == 3 {
+            if !peers.contains_key(&addr) {
+                if peers.len() >= 64 {
+                    continue;
+                }
+                let id = peers.len() as u16 + 1;
+                peers.insert(addr, id);
+                eprintln!("Board {id} connected");
+            }
+            let mut reply = [0; 64];
+            reply[..13].copy_from_slice(b"\x03Hey OVR =D 5");
+            socket.send_to(&reply, addr)?;
+        }
+        let Some(&id) = peers.get(&addr) else {
+            continue;
+        };
+        p.board = id;
+        if p.kind == 15 {
+            socket.send_to(&[0, 0, 0, 15, buf[12], buf[13]], addr)?;
+        }
+        if p.kind == 22 {
+            socket.send_to(&[0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 3], addr)?;
+        }
+        samples += p.rotations.len();
+        write(&mut w, &p)?;
+    }
+    w.flush()?;
+    eprintln!(
+        "{} boards, {samples} rotations, {bad} malformed datagrams",
+        peers.len()
+    );
+    ensure!(
+        samples > 0,
+        "no rotations recorded; check server, network and firewall"
+    );
+    Ok(())
+}
+
+fn motion(us: u64, board: u16, noise: f64) -> Quat {
+    let t = us.saturating_sub(2_000_000) as f64 / 1e6;
+    let yaw = 45. * (t * 3. + board as f64).sin() - 45. * (board as f64).sin() + noise;
+    let (s, c) = (yaw.to_radians() / 2.).sin_cos();
+    [0., s, 0., c]
+}
+
+#[test]
+fn loopback_tracker() {
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let tracker = UdpSocket::bind("127.0.0.1:0").unwrap();
+    tracker.connect(server.local_addr().unwrap()).unwrap();
+    tracker
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("slime-loop-{}.svr", std::process::id()));
+    let output = path.clone();
+    let task = std::thread::spawn(move || record(server, 1, &output));
+    let mut handshake = [0; 47];
+    handshake[3] = 3;
+    handshake[39] = 23;
+    tracker.send(&handshake).unwrap();
+    let mut buf = [0; 64];
+    assert_eq!(tracker.recv(&mut buf).unwrap(), 64);
+    assert_eq!(&buf[..13], b"\x03Hey OVR =D 5");
+    tracker
+        .send(&[0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1])
+        .unwrap();
+    assert_eq!(tracker.recv(&mut buf).unwrap(), 6);
+    assert_eq!(&buf[..6], &[0, 0, 0, 15, 0, 1]);
+    tracker
+        .send(&[0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 2, 1])
+        .unwrap();
+    assert_eq!(tracker.recv(&mut buf).unwrap(), 13);
+    assert_eq!(buf[12], 3);
+    let mut rot = [0; 31];
+    rot[3] = 17;
+    rot[11] = 3;
+    rot[13] = 1;
+    rot[26..30].copy_from_slice(&1f32.to_be_bytes());
+    tracker.send(&rot).unwrap();
+    assert_eq!(tracker.recv(&mut buf).unwrap(), 12);
+    assert_eq!(buf[3], 1);
+    task.join().unwrap().unwrap();
+    let (sim, packets) = load(&path).unwrap();
+    assert!(!sim);
+    assert_eq!(packets.len(), 4);
+    assert_eq!(packets[3].rotations, vec![(0, [0., 0., 0., 1.])]);
+    std::fs::remove_file(path).unwrap();
+}
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Record {
+            bind,
+            seconds,
+            output,
+        } => record(
+            UdpSocket::bind(bind).context("UDP bind failed; close competing servers")?,
+            seconds,
+            &output,
+        )?,
+        Command::Simulate {
+            output: path,
+            seconds,
+            drop_every,
+            noise_deg,
+            stall_ms,
+        } => {
+            ensure!(drop_every != 1, "dropping every packet leaves no data");
+            ensure!(
+                (0.0..=180.).contains(&noise_deg),
+                "noise must be 0..180 degrees"
+            );
+            let mut w = output(&path, true)?;
+            for i in 0..u64::from(seconds) * 100 {
+                let sample_us = i * 10000;
+                let us = if sample_us >= 2_500_000 {
+                    sample_us.max(2_500_000 + stall_ms * 1000)
+                } else {
+                    sample_us
+                };
+                for board in 1..=6 {
+                    let seq = i + 1;
+                    if drop_every > 0 && (seq + board as u64).is_multiple_of(drop_every) {
+                        continue;
+                    }
+                    let noise = noise_deg * (i as f64 * 2.31 + board as f64).sin();
+                    write(
+                        &mut w,
+                        &Packet {
+                            us,
+                            board,
+                            seq,
+                            kind: 17,
+                            rotations: vec![(0, motion(sample_us, board, noise))],
+                            rssi: None,
+                        },
+                    )?;
+                }
+            }
+            w.flush()?;
+        }
+        Command::Play { input } => {
+            let (_, packets) = load(&input)?;
+            let base = packets[0].us;
+            let start = Instant::now();
+            let mut out = std::io::stdout().lock();
+            for p in packets {
+                let target = Duration::from_micros(p.us - base);
+                if let Some(wait) = target.checked_sub(start.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+                write(&mut out, &p)?;
+            }
+        }
+        Command::Replay { input } => {
+            let (sim, p) = load(&input)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report::analyze(sim, &p))?
+            );
+        }
+        Command::Bench { input, runs } => {
+            let (sim, p) = load(&input)?;
+            let mut times = vec![];
+            for _ in 0..=runs {
+                let start = Instant::now();
+                std::hint::black_box(report::analyze(sim, &p));
+                times.push(start.elapsed().as_nanos());
+            }
+            times.remove(0);
+            times.sort_unstable();
+            let median = times[times.len() / 2];
+            println!(
+                "{}",
+                serde_json::json!({"packets":p.len(),"runs":runs,"median_ns":median,"p95_ns":times[(95*times.len()).div_ceil(100)-1],"median_ns_per_packet":median as f64/p.len() as f64})
+            );
+        }
+        Command::Compare {
+            baseline,
+            candidate,
+        } => {
+            let (a, x) = load(&baseline)?;
+            let (b, y) = load(&candidate)?;
+            ensure!(a == b, "capture types differ");
+            report::compare(report::analyze(a, &x), report::analyze(b, &y))?;
+        }
+    }
+    Ok(())
+}

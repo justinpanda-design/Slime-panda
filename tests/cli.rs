@@ -1,0 +1,82 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_slime-next"))
+}
+fn file(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("slime-next-{}-{name}.svr", std::process::id()))
+}
+fn replay(path: &Path) -> Value {
+    let out = cli().arg("replay").arg(path).output().unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+#[test]
+fn deterministic_loss_noise_and_compare() {
+    let a = file("clean");
+    let b = file("loss");
+    for p in [&a, &b] {
+        let mut c = cli();
+        c.arg("simulate").arg(p).args(["--seconds", "3"]);
+        if p == &b {
+            c.args(["--drop-every", "10", "--noise-deg", "2"]);
+        }
+        assert!(c.status().unwrap().success());
+        assert!(!c.output().unwrap().status.success());
+    }
+    let x = replay(&a);
+    assert_eq!(x, replay(&a));
+    assert_eq!(x["sensors"]["1:0"]["samples"], 300);
+    assert_eq!(x["sensors"]["1:0"]["rate_hz"], 100.);
+    let y = replay(&b);
+    assert_eq!(y["boards"]["1"]["skipped_seq"], 30);
+    assert_eq!(y["sensors"]["1:0"]["max_gap_us"], 20_000);
+    assert!(y["sensors"]["1:0"]["reference_rmse_deg"].as_f64().unwrap() > 1.);
+    let out = cli().arg("compare").arg(&a).arg(&b).output().unwrap();
+    let diff: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(diff["candidate_minus_baseline"]["1:0"]["max_gap_us"], 10000);
+    fs::remove_file(a).unwrap();
+    fs::remove_file(b).unwrap();
+}
+
+#[test]
+fn burst_without_loss() {
+    let path = file("burst");
+    assert!(
+        cli()
+            .arg("simulate")
+            .arg(&path)
+            .args(["--seconds", "3", "--stall-ms", "200"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let r = replay(&path);
+    assert_eq!(r["boards"]["1"]["skipped_seq"], 0);
+    let s = &r["sensors"]["1:0"];
+    assert_eq!(s["max_gap_us"], 210000);
+    assert_eq!(s["gaps_followed_by_sub_ms"], 1);
+    assert_eq!(s["sub_ms_intervals"], 20);
+    assert!(s["reference_rmse_deg"].as_f64().unwrap() > 0.);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn broken_input_fails() {
+    let path = file("broken");
+    fs::write(&path, "SVN1 live\n{").unwrap();
+    assert!(
+        !cli()
+            .arg("replay")
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::remove_file(path).unwrap();
+}

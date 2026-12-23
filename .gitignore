@@ -1,0 +1,6 @@
+/upstream/
+/target/
+/captures/
+*.svr
+*.pcap*
+*.etl
