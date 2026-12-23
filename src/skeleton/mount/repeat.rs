@@ -1,6 +1,8 @@
 //! Compare two externally marked holds, independently of the motion scores.
 use super::*;
 
+mod trials;
+
 const SAMPLES: usize = (NEUTRAL_US / 10_000) as usize + 1;
 const LIMIT_DEG: f64 = 5.;
 
@@ -27,23 +29,47 @@ impl Hold {
     }
 }
 
-// Median angular change relative to the hip, in board order excluding hip.
+// Median angular change for each pair of boards.
 // A shared world rotation cancels within each frame.
-fn compare(first: &Hold, second: &Hold) -> Option<[f64; 5]> {
+struct Changes([[f64; 6]; 6]);
+
+impl Changes {
+    fn hip(&self) -> [f64; 5] {
+        std::array::from_fn(|i| self.0[0][i + 1])
+    }
+
+    fn peers(&self) -> [f64; 6] {
+        self.0.map(|mut row| {
+            row.sort_unstable_by(f64::total_cmp);
+            row[3] // Skip the zero self-distance, then take the third of five.
+        })
+    }
+}
+
+fn changes(first: &Hold, second: &Hold) -> Option<Changes> {
     if !first.usable() || !second.usable() {
         return None;
     }
-    Some(std::array::from_fn(|i| {
-        let relative =
-            |frame: &[Option<Q>; 6]| frame[0].unwrap().conjugate() * frame[i + 1].unwrap();
-        let mut angles: [f64; SAMPLES] = std::array::from_fn(|n| {
-            relative(&first.frames[n])
-                .angle_between(relative(&second.frames[n]))
-                .to_degrees()
-        });
-        angles.sort_unstable_by(f64::total_cmp);
-        angles[SAMPLES / 2]
-    }))
+    let mut pairs = [[0.; 6]; 6];
+    for i in 0..6 {
+        for j in i + 1..6 {
+            let relative =
+                |frame: &[Option<Q>; 6]| frame[i].unwrap().conjugate() * frame[j].unwrap();
+            let mut angles: [f64; SAMPLES] = std::array::from_fn(|n| {
+                relative(&first.frames[n])
+                    .angle_between(relative(&second.frames[n]))
+                    .to_degrees()
+            });
+            angles.sort_unstable_by(f64::total_cmp);
+            pairs[i][j] = angles[SAMPLES / 2];
+            pairs[j][i] = pairs[i][j];
+        }
+    }
+    Some(Changes(pairs))
+}
+
+fn compare(first: &Hold, second: &Hold) -> Option<[f64; 5]> {
+    changes(first, second).map(|c| c.hip())
 }
 
 fn hold(case: Case, start: u64, pose: [Q; 6]) -> Hold {

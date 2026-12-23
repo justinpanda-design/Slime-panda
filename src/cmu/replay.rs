@@ -2,6 +2,7 @@
 //! intermediate motion at 500 Hz, then withhold four of every five frames
 //! from tracking. Only the scorer sees the intervening reference poses.
 use super::*;
+mod forecast;
 use crate::{
     Packet,
     skeleton::{Config, Solver, synthetic_roles},
@@ -14,6 +15,9 @@ pub(super) struct Report {
     pub filtered: Score,
     pub continuous: Score,
     pub balanced: Score,
+    pub linear: Score,
+    pub adaptive: Score,
+    pub hybrid: Score,
     pub stress: Stress,
     instant: Score,
 }
@@ -23,6 +27,9 @@ pub(super) struct Stress {
     pub scored_ticks: usize,
     pub withheld_ticks: usize,
     pub baseline: Score,
+    pub linear: Score,
+    pub adaptive: Score,
+    pub hybrid: Score,
     pub balanced: Score,
     clean_matched: Score,
 }
@@ -30,7 +37,7 @@ pub(super) struct Stress {
 #[derive(Default, Debug, PartialEq, Serialize)]
 pub(super) struct Score {
     pub ankle_rms_mm: f64,
-    knee_rms_mm: f64,
+    pub knee_rms_mm: f64,
     ankle_peak_mm: f64,
     ankle_over_50mm: usize,
 }
@@ -69,11 +76,21 @@ impl Report {
             &mut self.continuous,
             &mut self.instant,
             &mut self.balanced,
+            &mut self.linear,
+            &mut self.adaptive,
+            &mut self.hybrid,
         ] {
             score.finish(self.ticks);
         }
         let s = &mut self.stress;
-        for score in [&mut s.baseline, &mut s.balanced, &mut s.clean_matched] {
+        for score in [
+            &mut s.baseline,
+            &mut s.balanced,
+            &mut s.clean_matched,
+            &mut s.linear,
+            &mut s.adaptive,
+            &mut s.hybrid,
+        ] {
             score.finish(s.scored_ticks);
         }
     }
@@ -123,7 +140,7 @@ fn balance(q: &mut [Q; 6], i: usize) {
     q[2 + i] *= Q::from_rotation_x(angle);
 }
 
-fn disturbed(us: u64, mut q: [Q; 6]) -> ([Q; 6], bool) {
+fn disturbed(us: u64, mut q: [Q; 6], phase_ms: u64) -> ([Q; 6], bool) {
     let ms = (us - 1_000_000) / 1000;
     for (i, v) in q.iter_mut().enumerate() {
         let phase = (ms as f64 * 0.001 * (7. + i as f64) + i as f64) * std::f64::consts::TAU;
@@ -132,14 +149,16 @@ fn disturbed(us: u64, mut q: [Q; 6]) -> ([Q; 6], bool) {
     let slip = ((ms as f64 - 200.) / 300.).clamp(0., 1.) * 5_f64.to_radians();
     let drift = (ms as f64 / 2000.).min(1.) * 4_f64.to_radians();
     q[4] = Q::from_rotation_y(drift) * q[4] * Q::from_rotation_x(slip);
-    (q, (600..800).contains(&(ms % 2000)))
+    (q, (600..800).contains(&((ms + phase_ms) % 2000)))
 }
 
 pub(super) struct Trial {
+    pub gap_phase_ms: u64,
     standard: Path,
     corrected: Path,
     balanced: Path,
     stress: [Path; 2],
+    predictors: [forecast::Bank; 2],
     last: [Q; 6],
     axes: [Continuity; 2],
 }
@@ -147,10 +166,12 @@ pub(super) struct Trial {
 impl Trial {
     pub fn new() -> Result<Self> {
         Ok(Self {
+            gap_phase_ms: 0,
             standard: Path::new()?,
             corrected: Path::new()?,
             balanced: Path::new()?,
             stress: [Path::new()?, Path::new()?],
+            predictors: Default::default(),
             last: [Q::IDENTITY; 6],
             axes: Default::default(),
         })
@@ -168,6 +189,8 @@ impl Trial {
                 for path in &mut self.stress {
                     path.step(tick * TICK, q);
                 }
+                self.predictors[0].observe(tick * TICK, &self.standard.snapshots);
+                self.predictors[1].observe(tick * TICK, &self.stress[0].snapshots);
             }
             self.last = sample;
         }
@@ -211,7 +234,9 @@ impl Trial {
             out.filtered.add(&baseline, &q);
             out.continuous.add(&alternate, &q);
             out.balanced.add(&shared, &q);
-            let (mut noisy, gap) = disturbed(us, q);
+            self.predictors[0].observe(us, &self.standard.snapshots);
+            self.predictors[0].score(us, &q, &mut out.linear, &mut out.adaptive, &mut out.hybrid);
+            let (mut noisy, gap) = disturbed(us, q, self.gap_phase_ms);
             let raw = self.stress[0].deliver(us, noisy, gap);
             // Never use a withheld reading to adjust its paired thigh.
             if !gap {
@@ -225,7 +250,9 @@ impl Trial {
                 "mismatched input availability"
             );
             let s = &mut out.stress;
+            self.predictors[1].observe(us, &self.stress[0].snapshots);
             if ready(&raw) {
+                self.predictors[1].score(us, &q, &mut s.linear, &mut s.adaptive, &mut s.hybrid);
                 s.scored_ticks += 1;
                 s.baseline.add(&raw, &q);
                 s.balanced.add(&adjusted, &q);

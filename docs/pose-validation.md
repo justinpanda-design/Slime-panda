@@ -220,3 +220,82 @@ inside the lost interval. Both estimates exceed 400 mm peak error while
 the previous reading remains eligible. The fixture demonstrates the
 cost of holding old data during sudden movement. It cannot determine a
 safe timeout for real radio links.
+
+## Forecasting on additional subjects
+
+The expanded corpus has 49 distinct clips, 66,225 recorded frames and
+275,763 interpolated ticks, counting each clip once. From the same
+pinned mirror, the development group adds `01_07`, `05_06`, `11_01`,
+`74_03`, `77_19`, `77_33`, `83_01`, `83_02`, `83_05`, `83_06`, `49_08`
+and `56_07`. The held-out subjects are `06_08`, `09_12`, `82_01`,
+`85_02`, `90_01`, `91_01`, `104_01`, `115_01`, `118_01` and `125_01`.
+The latter group was first scored after choosing the hybrid parameters.
+It includes a ten-frame static clip (`82_01`), too short to encounter a
+packet gap. Use these commands with all files in `target/cmu-validation`:
+
+```powershell
+.\dev.cmd test --release --locked --bin SlimePanda cmu:: -- --include-ignored --nocapture --test-threads=1
+.\dev.cmd test --release --locked --bin SlimePanda gap_phase_sweep -- --ignored --nocapture
+```
+
+`cmu-check` adds three predictions to `six_board` and `six_board.stress`.
+They use the same received board snapshots and score the same ticks
+as the baseline. Each feeds the existing body constraints directly.
+This assumes the fixture's perfect identity calibration. History resets
+on missing or zero-confidence poses or intervals over 20 ms.
+
+- **Linear** uses the last two distinct rotations, taking the shorter
+  arc. Limits are 12 rad/s, 20 ms and 8° of advance.
+- **Adaptive** smooths small changes and weights velocity by agreement
+  with the previous derivative and speed. Advance is limited to 25 ms
+  and 8°. This approach lagged on some slow sidesteps.
+- **Hybrid** blends the usual motion filter with linear prediction. It
+  accumulates evidence of consistent angular velocity over four updates.
+  One agreeing update alone has no effect. A reversal restores smoothing;
+  the blend also fades back to the usual filter between 10 and 20 ms of age.
+
+### Ten held-out subjects
+
+Hip-relative ankle / knee RMS in mm, pooled over both sides and all
+eligible ticks. Long recordings contribute more than short ones.
+
+| Input | Ticks | Baseline | Linear | Adaptive | Hybrid |
+|---|---:|---:|---:|---:|---:|
+| Clean | 51,760 | 6.80 / 3.83 | 4.72 / 2.69 | 5.82 / 3.37 | 5.33 / 3.04 |
+| Combined faults | 48,558 | 29.85 / 5.17 | 28.94 / 4.41 | 29.04 / 4.45 | 29.36 / 4.59 |
+
+Hybrid improved both clean metrics on every held-out clip. With faults,
+ankle RMS increased on `104_01` (45.92 to 45.97), `115_01` (24.18 to
+24.26) and `118_01` (26.69 to 26.79). Peak error on `90_01` increased
+from 252.50 to 252.84 mm. `104_01` has two orientation discontinuities;
+its left knee X channel jumps from 0° to 74.81° at frame 73. These frames
+remain scored. Clean interpolation favors linear extrapolation because
+inputs and references share a smooth source.
+
+`gap_phase_sweep` adds 0, 400, 800, 1200 or 1600 ms to the packet gap
+clock alone, keeping slip, noise, drift and the recorded motion fixed.
+At each offset the hybrid reduced pooled ankle RMS by 0.48–0.54 mm and
+knee RMS by 0.56–0.58 mm. Two or three clips per offset had higher ankle
+RMS. This reuses the same ten clips; it is a sensitivity check.
+
+### Independent noise and abrupt stops
+
+`noise_and_stop_sweep` uses five seed and timing combinations for each
+condition. Each scores 600 ticks. Inject independent uniform rotation
+vector components per board, with the bounds below. A moving left thigh
+rotates at 3 rad/s for 240 ms, stops for 240 ms and returns at the same
+speed. Its shin moves oppositely at 40% of that speed. Both ankles count.
+
+| Motion / component bound | Baseline ankle RMS | Linear | Adaptive | Hybrid |
+|---|---:|---:|---:|---:|
+| Still / ±0.15° | 0.51 | 2.67 | 0.80 | 0.51 |
+| Still / ±0.6° | 3.03 | 10.69 | 4.60 | 3.03 |
+| Stop / clean | 2.45 | 0.76 | 1.41 | 1.38 |
+| Stop / ±0.15° | 2.75 | 2.68 | 1.83 | 2.17 |
+| Stop / ±0.6° | 5.22 | 10.36 | 5.45 | 5.22 |
+| Stop / ±1.5° | 16.90 | 25.86 | 17.21 | 16.90 |
+
+Linear amplifies uncorrelated noise. Hybrid preserves most of the
+baseline's stationary smoothing in this fixture. At ±1.5° it offers
+no meaningful improvement. All forecasts remain offline; actual IMU
+noise, clock offsets and sensor mounting are unmeasured.

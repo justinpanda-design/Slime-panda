@@ -7,7 +7,7 @@ Run the test-only experiments from the repository root:
 .\dev.cmd test --offline --release --bin SlimePanda skeleton::mount -- --nocapture --test-threads=1
 ```
 
-**Execution status:** All seven debug mounting tests passed. Windows
+**Execution status:** All nine debug mounting tests passed. Windows
 Application Control blocked an earlier release test executable (4551).
 The repeated-hold experiment was tested in debug only.
 
@@ -125,3 +125,56 @@ different posture or sensor drift. A consistent result can coexist with
 substantial tracking error, as the heading case shows. These tests model
 confirmation and missing samples directly; they do not exercise a user
 interface, packet loss recovery, hardware, or automatic correction.
+
+## Seeded returns: hip versus peer median
+
+`mount/repeat/trials.rs` computes the same temporal median for all 15
+board pairs. Each board, including the hip, is flagged if the median of
+its five pair scores exceeds 5°: at least three peers must disagree with
+it. Both methods use the same confirmed holds and validity checks.
+
+Each condition replays 240 draws from seed `0x511e2026`. Each board has
+a fixed Y-X-Z mount (uniform angles within ±180°, ±90°, ±180°), fixed
+world yaw bias within ±20°, and 0.4° sinusoidal roll jitter. The return
+adds a shared yaw within ±180°, independent world yaw offsets (drift
+between holds), and independent posture errors about random axes. Drift
+and posture angles are uniform within the stated ± bounds. These are
+stationary segment offsets without joint constraints. Slip rotates one
+mount about a random bone-space axis, with 40 trials per target board
+per slip condition. All 2,160 hold pairs passed the gates.
+
+Entries are **hip baseline / peer median**. A miss means the slipped
+board was unflagged. A false trial has at least one unchanged mount
+flagged, even if the target was also detected. Controls use all 240
+draws. Slip rows below use the 200 non-hip targets so both methods can
+score the target. The peer method also checks the unchanged hip.
+
+| Drift / posture (°) | Slip (°) | Misses | False trials | False board flags |
+|---|---:|---:|---:|---:|
+| 0 / 0 | 0 | — | 0 / 0 | 0 / 0 |
+| 0 / 0 | 6 or 12 (each) | 0 / 0 | 0 / 0 | 0 / 0 |
+| 2 / 2 | 0 | — | 10 / 2 | 13 / 2 |
+| 2 / 2 | 6 | 30 / 16 | 7 / 4 | 9 / 4 |
+| 2 / 2 | 12 | 0 / 0 | 7 / 5 | 9 / 5 |
+| 5 / 4 | 0 | — | 203 / 192 | 496 / 451 |
+| 5 / 4 | 6 | 38 / 24 | 155 / 164 | 317 / 401 |
+| 5 / 4 | 12 | 3 / 0 | 155 / 166 | 317 / 446 |
+
+For **hip slips** the baseline cannot flag the target. Each condition
+has 40 trials and 200 unchanged boards for both methods.
+
+| Drift / posture (°) | Slip (°) | Peer misses | False trials | False board flags |
+|---|---:|---:|---:|---:|
+| 0 / 0 | 6 or 12 (each) | 0 | 40 / 0 | 200 / 0 |
+| 2 / 2 | 6 | 6 | 38 / 0 | 163 / 0 |
+| 2 / 2 | 12 | 0 | 40 / 0 | 200 / 0 |
+| 5 / 4 | 6 | 4 | 39 / 31 | 158 / 87 |
+| 5 / 4 | 12 | 0 | 40 / 32 | 197 / 95 |
+
+The peer median isolated a single shifted hip in clean returns. At
+5° drift and 4° posture bounds it flagged unchanged mounts in 80% of
+controls and produced more false trials than the baseline for non-hip
+slips. A separate test rotates three boards together by 12°: each group
+disagrees with three peers, so all six flag. These synthetic counts
+depend on the chosen error distributions and threshold. Neither method
+can establish the cause of a disagreement.

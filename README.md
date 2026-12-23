@@ -31,6 +31,8 @@ Run `.\target\release\SlimePanda.exe soak-check --cycles 360` for [one simulated
 
 `network-check --cycles 60 --seed 20261223` compares [nine packet schedules and four reversal controls](docs/network-validation.md). `cmu-check <file.bvh>` scores the knee model and [six-board motion replay with combined faults](docs/pose-validation.md#six-board-motion-replay) on a supported public motion capture clip. See also [six-board mounting tests](docs/mount-validation.md). [Motion Lab](docs/motion-lab.md) can pin a pose, inspect sensor history and jump between faults.
 
+The [49-clip validation guide](docs/pose-validation.md#forecasting-on-additional-subjects) covers held-out subjects, prediction during abrupt stops and sensitivity to packet-gap timing. These experiments do not change live tracking.
+
 ```powershell
 .\target\release\SlimePanda.exe bridge-check
 .\target\release\SlimePanda.exe bridge-check --runs 100

@@ -199,3 +199,22 @@ Debug: 92 workspace tests passed plus three opt-in tests run separately (both CM
 [Motion replay](pose-validation.md#six-board-motion-replay) now covers 27 distinct clips with matched fault trials. Sharing knee extension improved ankle results on subject 141 at the cost of knee accuracy. [Repeated neutral holds](mount-validation.md#competing-diagnostic-confirmed-repeat-of-neutral) exposed inconsistencies but could not identify their cause. [Damping](network-validation.md#conservative-damping-offline-only) reduced clean sharp-turn error and slightly increased blackout peak error. All three experiments remain offline.
 
 Workspace runs with `--include-ignored` passed 104 application tests and one protocol test in both profiles, plus ten debug CLI tests. Windows Application Control (4551) blocked the bridge library, wire and server targets in both profiles and the release CLI harness. Formatting and strict release Clippy passed.
+
+## Held-out prediction and repeated calibration
+
+The [49-clip corpus](pose-validation.md#forecasting-on-additional-subjects)
+includes ten subjects reserved for testing the prediction parameters.
+Hybrid prediction improved clean ankle and knee RMS on each of those
+subjects. With combined faults, both pooled metrics improved across five
+packet-gap timings, with individual regressions at every timing.
+[Holding prediction confidence](network-validation.md#holding-prediction-confidence-through-a-gap-offline-only)
+reduced outage peaks but increased some sharp-turn peaks.
+[Peer comparisons](mount-validation.md#seeded-returns-hip-versus-peer-median)
+identified single-board shifts in ideal returns but frequently flagged
+unchanged mounts under larger posture and drift errors. These results
+support further offline evaluation. The live solver remains unchanged.
+
+The release workspace run with `--include-ignored` passed 113 application
+tests and one protocol test. Windows Application Control (4551) blocked
+the bridge library, wire, CLI and server test executables. Formatting,
+strict release Clippy and staged whitespace checks passed.

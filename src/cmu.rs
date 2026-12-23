@@ -118,6 +118,10 @@ pub(crate) fn check(path: &Path) -> Result<Scores> {
 }
 
 fn parse(text: &str) -> Result<Scores> {
+    parse_with_phase(text, 0)
+}
+
+fn parse_with_phase(text: &str, gap_phase_ms: u64) -> Result<Scores> {
     let (header, data) = text.split_once("MOTION").context("missing MOTION")?;
     ensure!(header.len() < 65536, "oversized hierarchy");
     let mut tokens = header.split_whitespace();
@@ -200,6 +204,7 @@ fn parse(text: &str) -> Result<Scores> {
     };
     let mut row = [0_f64; 96];
     let mut replay = replay::Trial::new()?;
+    replay.gap_phase_ms = gap_phase_ms;
     for n in 0..frames {
         let mut values = lines
             .next()
@@ -355,7 +360,8 @@ fn verify_replay(id: &str, report: &Scores) {
     println!("pipeline {id} {}", serde_json::to_string(r).unwrap());
     assert_eq!(r.ticks, 1 + (report.frames - 1) * 500 / 120);
     assert_eq!(r.ticks, r.stress.scored_ticks + r.stress.withheld_ticks);
-    assert!(r.stress.withheld_ticks > 0 && r.stress.scored_ticks > 0);
+    assert_eq!(r.stress.withheld_ticks > 0, r.ticks > 345);
+    assert!(r.stress.scored_ticks > 0);
     if id == "141_32" {
         assert!(r.balanced.ankle_rms_mm < 10. && r.filtered.ankle_rms_mm > 24.);
         assert_eq!(r.stress.withheld_ticks, 240);
@@ -371,6 +377,91 @@ fn verify_replay(id: &str, report: &Scores) {
     if report.ideal.axis_switches == 0 && report.ideal.discontinuities == 0 {
         assert_eq!(r.filtered, r.continuous);
     }
+}
+
+#[cfg(test)]
+const HOLDOUT: [&str; 10] = [
+    "06_08", "09_12", "82_01", "85_02", "90_01", "91_01", "104_01", "115_01", "118_01", "125_01",
+];
+
+#[test]
+#[ignore = "requires ten held-out subjects; see docs/pose-validation.md"]
+fn gap_phase_sweep() -> Result<()> {
+    for phase in [0, 400, 800, 1200, 1600] {
+        let mut ticks = 0;
+        let mut worse = 0;
+        let mut sums = [0.; 4];
+        for id in HOLDOUT {
+            let file = format!("target/cmu-validation/{id}.bvh");
+            let text = std::fs::read_to_string(&file)?;
+            let report = parse_with_phase(&text, phase)?;
+            let r = &report.six_board;
+            let s = &r.stress;
+            assert_eq!(s.scored_ticks + s.withheld_ticks, r.ticks);
+            ticks += s.scored_ticks;
+            worse += usize::from(s.hybrid.ankle_rms_mm > s.baseline.ankle_rms_mm);
+            for (j, x) in [&s.baseline, &s.hybrid].into_iter().enumerate() {
+                sums[2 * j] += s.scored_ticks as f64 * x.ankle_rms_mm.powi(2);
+                sums[2 * j + 1] += s.scored_ticks as f64 * x.knee_rms_mm.powi(2);
+            }
+        }
+        let rms = sums.map(|x| (x / ticks as f64).sqrt());
+        println!("gap phase {phase}: {ticks} ticks, {worse} regressions, {rms:?}");
+        assert!(rms.iter().all(|x| x.is_finite()));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires ten held-out subjects; see docs/pose-validation.md"]
+fn held_out_motion_corpus() -> Result<()> {
+    let mut ticks = [0usize; 2];
+    let mut sums = [[0.; 8]; 2];
+    for id in HOLDOUT {
+        let file = format!("target/cmu-validation/{id}.bvh");
+        let report = check(Path::new(&file)).with_context(|| file)?;
+        verify_replay(id, &report);
+        let r = &report.six_board;
+        let s = &r.stress;
+        for (i, (n, paths)) in [
+            (r.ticks, [&r.filtered, &r.linear, &r.adaptive, &r.hybrid]),
+            (
+                s.scored_ticks,
+                [&s.baseline, &s.linear, &s.adaptive, &s.hybrid],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ticks[i] += n;
+            for (j, score) in paths.into_iter().enumerate() {
+                sums[i][2 * j] += n as f64 * score.ankle_rms_mm.powi(2);
+                sums[i][2 * j + 1] += n as f64 * score.knee_rms_mm.powi(2);
+            }
+        }
+    }
+    for (i, n) in ticks.into_iter().enumerate() {
+        let rms = sums[i].map(|sum| (sum / n as f64).sqrt());
+        println!("held-out {i} {n} {rms:?}");
+        assert!(rms.iter().all(|x| x.is_finite()));
+        assert!(rms[6] < rms[0] && rms[7] < rms[1]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires twelve additional movement clips; see docs/pose-validation.md"]
+fn varied_motion_corpus() -> Result<()> {
+    for id in [
+        "01_07", "05_06", "11_01", "74_03", "77_19", "77_33", "83_01", "83_02", "83_05", "83_06",
+        "49_08", "56_07",
+    ] {
+        let file = format!("target/cmu-validation/{id}.bvh");
+        let report = check(Path::new(&file)).with_context(|| file)?;
+        verify_replay(id, &report);
+        assert!(report.ideal.direct_rms_mm < 1e-6);
+    }
+    Ok(())
 }
 
 #[test]

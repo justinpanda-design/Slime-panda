@@ -54,7 +54,7 @@ outside that model.
 
 ## Causal rotation lead (offline only)
 
-Each trial runs three independent solver sessions with identical headset
+Each trial runs four independent solver sessions with identical headset
 and board arrivals. The baseline already filters rotations and predicts
 from receipt age. The competitor advances each board rotation before
 the same filter. It estimates angular velocity from the shortest rotation
@@ -67,7 +67,7 @@ and a constant transit delay can produce no jitter at all.
 
 Only rotation, host receipt time, confidence and jitter enter the
 estimator. Source times, schedule parameters, reference motion and
-reversal timing stay in the simulator. All three paths must agree on ankle
+reversal timing stay in the simulator. All four paths must agree on ankle
 availability and withhold inferred foot orientations. `lead_rms_mm` and
 `lead_peak_mm` use all the same available ankles as the baseline, including
 those excluded by the strict preview.
@@ -90,8 +90,8 @@ It reproduced the original clean and delay-only RMS and peaks above
 to 0.01 mm. It does not exercise Rust quaternion handling or bridge
 eligibility. The opt-in Rust test
 `cargo test --release --bin SlimePanda pitch_reference_comparison -- --ignored`
-checks these reference values within 0.05 mm. It passed in debug for
-all four controls; Windows Application Control blocked the release test.
+checks these reference values within 0.05 mm. It passed in debug and
+release for all four controls.
 
 Each cell shows **baseline → lead** in mm. The full window has 498,000
 ankles and the turn window has 3,000. Neither control includes loss or
@@ -154,6 +154,79 @@ trials fell back to baseline; loss alone changed full RMS by less than
 0.001 mm. There is no demonstrated delay compensation here. An earlier
 ungated version raised clean sharp-turn RMS to 7.42 mm and delayed
 sharp-turn peak to 57.24 mm. Production behavior remains unchanged.
+
+## Holding prediction confidence through a gap (offline only)
+
+The fourth session keeps each board's first positive confidence for the
+same host receipt timestamp. This preserves the jitter penalty while
+preventing age decay from retracting a prediction during a sudden gap.
+The solver still caps the horizon at 20 ms and the advance at 8°. A
+new receipt replaces the weight immediately. Missing poses and zero
+confidence clear it, so expiry and the receiver's recovery barrier
+still apply. No packet schedule or source timestamp enters this policy.
+
+`held_rms_mm` and `held_peak_mm` share the baseline sample set in both
+the full and reversal windows. The simulation checks eligibility on
+each side at every scored tick and throughout recovery. This also makes
+`available_fraction` and `worst_recovery_ms` common to both paths.
+`outage` spans [3,500, 3,800) ms; `after_outage` spans [3,800, 3,900) ms,
+even if recovery takes longer. Each reports paired available ankles,
+all scheduled ankles and peak errors on the pairs. A zero pair count
+means neither peak is defined, including schedules without blackout.
+
+### Release, seed 20261223, 60 cycles
+
+`network-check --cycles 60 --seed 20261223` gave these **baseline → held**
+errors in mm. Counts are available ankles out of 498,000 for either path.
+For every blackout schedule the full peak occurred during the outage.
+
+| Schedule | Available | Full RMS | Full peak | Turn peak |
+|---|---:|---:|---:|---:|
+| Clean | 498000 | 3.36 → 3.36 | 11.26 → 11.26 | 2.06 → 2.06 |
+| Blackout alone | 484800 | 7.25 → 6.02 | 105.06 → 80.98 | 2.06 → 2.06 |
+| Delay alone | 498000 | 9.27 → 9.19 | 51.03 → 49.06 | 7.16 → 7.15 |
+| 30% loss alone | 493155 | 4.16 → 3.93 | 76.52 → 66.14 | 7.63 → 7.63 |
+| Combined, 0% | 483215 | 11.72 → 11.33 | 132.97 → 126.52 | 7.16 → 7.15 |
+| Combined, 1% | 483048 | 11.81 → 11.42 | 136.16 → 129.96 | 7.16 → 7.15 |
+| Combined, 5% | 481611 | 12.02 → 11.63 | 137.07 → 130.10 | 7.28 → 7.28 |
+| Combined, 15% | 475591 | 12.61 → 12.24 | 136.06 → 129.89 | 7.70 → 7.70 |
+| Combined, 30% | 449386 | 13.94 → 13.53 | 140.40 → 131.38 | 7.95 → 7.71 |
+| Sharp, clean | 498000 | 3.45 → 3.45 | 25.57 → 25.57 | 22.00 → 22.00 |
+| Sharp, delay | 498000 | 9.84 → 9.76 | 68.19 → 69.60 | 68.19 → 69.60 |
+| Sharp, 30% loss | 493155 | 4.41 → 4.19 | 87.06 → 77.58 | 67.45 → 69.38 |
+| Sharp, combined 30% | 449386 | 14.62 → 14.21 | 140.40 → 131.38 | 102.75 → 116.04 |
+
+Blackout alone retained 5,400/18,000 ankles during the gap and 5,400/6,000
+immediately afterward. Both paths recovered in 10 ms with a post-gap peak
+of 5.13 mm. Combined 30% retained 5,045/18,000 and 2,424/6,000 respectively,
+with a worst wait of 106 ms and post-gap peak of 16.95 mm on both paths.
+The lower blackout peaks came without any change in coverage or recovery
+time. **Regression:** the same policy increased sharp turn peak under
+all three stressed schedules, by 13.29 mm at combined 30% despite the
+lower full peak. Turn RMS there rose from 30.80 to 30.93 mm.
+
+Five more release trials used `network-check --cycles 5` with the seeds
+below. In the sharp combined 30% profile, every outage peak decreased.
+Turn peaks increased on two seeds. A shorter run can miss rare reversals.
+
+| Seed | Outage peak mm, baseline → held | Turn peak mm, baseline → held |
+|---|---:|---:|
+| 7 | 122.64 → 112.46 | 62.49 → 62.39 |
+| 77 | 115.95 → 109.94 | 61.89 → 67.25 |
+| 2026 | 122.77 → 112.74 | 62.35 → 61.61 |
+| 65535 | 131.44 → 121.63 | 72.85 → 79.41 |
+| 4294967295 | 118.07 → 108.19 | 51.16 → 51.16 |
+
+### Regression check, release, seed 42, 5 cycles
+
+With delay alone the smooth full-window peak increased from 45.815 to
+45.901 mm. For the sharp step, turn RMS increased on all three stressed
+schedules: 23.625 → 23.791 mm with delay, 8.037 → 8.072 mm with loss
+alone and 28.077 → 28.158 mm with combined 30% loss. Delayed sharp
+turn peak rose from 60.379 to 63.002 mm; combined sharp turn peak rose
+from 68.807 to 71.355 mm. A held prediction can keep pointing the
+wrong way while the next observation is in transit. These synthetic
+results do not justify changing live prediction or freshness limits.
 
 ## Longer run and repeatability
 
