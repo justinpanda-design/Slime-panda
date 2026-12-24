@@ -144,7 +144,7 @@ Public repository: https://github.com/justinpanda-design/Slime-panda (MIT OR Apa
 | Stillness (still vs dead tracker) | 100% still availability on a clean link; dead tracker withdrawn in ~78 ms | no, opt-in `Board::liveness`; server needs the 100 ms poll (docs/server.md) |
 | Drift `zupt_wb` | No harm in 16 scenarios; standing 12.8 -> 0.55 deg | no, opt-in `motion::stillbias` (needs a head anchor) |
 | Calibration `axis` | Realistic posture, drift held-out ankle RMS 83.6 -> 59.1 mm | no; two clips worse under noise/loss; `axis-gated` added, unmeasured |
-| Pose prior gap fill | 18-45% less gap error than hold | no; harms near-still boards; gate built, Study result pending |
+| Pose prior gap fill | `ridge+motion`: held-out gap ankle RMS 143.7 -> 98.5 mm, no held-out clip >5 mm worse | no; two development clips still +142 mm |
 | Sender timestamp | True jitter and sample age measurable | needs firmware change (docs/firmware/timestamp.md) |
 | Protocol fuzzer | 120 million cases, no panic | n/a |
 

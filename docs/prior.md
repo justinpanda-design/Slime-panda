@@ -194,3 +194,27 @@ profile and split with the worst clip, and lists every clip over 5 mm as `TAIL5`
 Sim default rule (production solver default unchanged either way): a gated fill becomes
 the sim's default fill only if, on held-out and on all three profiles, no clip's max
 over gap and recovery exceeds hold's by more than 5 mm, and gap ankle RMS beats hold.
+## Measured: stillness gate
+
+GitHub Actions [Study #7](https://github.com/justinpanda-design/Slime-panda/actions/runs/51520854750), seed 1, 873 development and 186 held-out gaps of 100-1000 ms. Raw output: `study-results` branch, `results/study/run-1/7/prior-gap-study.txt`.
+
+Gap ankle RMS / p95 / max in mm (hold = keep the last value):
+
+| Fill | clean dev | clean held-out | noisy held-out | combined held-out | ns per tick |
+|---|---|---|---|---|---|
+| hold | 101.8 / 229.3 / 951 | 143.7 / 347.9 / 660 | 155.5 / 382.8 / 646 | baseline | 0 |
+| ridge | 73.9 / 175.2 / 519 | 97.9 / 203.0 / 581 | 109.9 / 218.1 / 565 | | 122 |
+| **ridge+motion** | 72.6 / 171.4 / 548 | 98.5 / 207.2 / 581 | 110.6 / 218.1 / 565 | | 126 |
+| knn+motion | 73.8 / 172.0 / 544 | 79.5 / 179.4 / 446 | 92.8 / 196.7 / 483 | | 345,000 |
+
+Clips whose gap ankle max got more than 5 mm worse than hold:
+
+| Fill | clean dev | clean held-out | noisy held-out | combined dev | combined held-out |
+|---|---|---|---|---|---|
+| ridge | 10 / 39 | 2 / 9 | 0 / 9 | 5 / 39 | - |
+| ridge+motion | 7 / 39 (worst 113_08 +142 mm) | **0 / 9** | **0 / 9** | 3 / 39 (114_16 +144 mm) | **0 / 9** |
+| knn+motion | 8 / 39 (113_08 +223 mm) | 0 / 9 | 0 / 9 | 4 / 39 | 0 / 9 |
+
+**Findings.** The motion gate removes every held-out tail regression for both models while keeping about a third less gap error than hold. `ridge+motion` meets the rule set above (held-out: no clip more than 5 mm worse, RMS better) at 126 ns per tick; kNN is about 2,700 times slower for similar error. The development split still shows large single-clip regressions (113_08, 114_16), and the held-out split has only 9 scored clips.
+
+**Verdict:** `ridge+motion` becomes the recommended gap fill in the simulator. The production solver stays unchanged: the development tails show the gate is not yet safe enough for real users, and the next step is to study why 113_08 and 114_16 fail.
