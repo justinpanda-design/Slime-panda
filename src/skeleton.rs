@@ -1,6 +1,6 @@
 use crate::{
     body::{self, Anchors, Dimensions, Frame, ROLES},
-    calibration::{self, Calibration, Swing},
+    calibration::{self, Calibration, Online, Swing},
     motion::{Motion, NEUTRAL_US},
     protocol::Packet,
     tracking::{Board, Snapshot, TICK},
@@ -65,6 +65,7 @@ pub struct Solver {
     ready: bool,
     axes: Q,
     mode: Calibration,
+    online: Option<Online>,
     guided: Option<Guided>,
     /// Heading correction per role index, set by a finished guided swing.
     heading: [Option<Q>; 13],
@@ -101,6 +102,7 @@ impl Solver {
         };
         let mut solver = Self::configured(&roles, dims, synthetic)?;
         solver.mode = config.calibration;
+        solver.online = Online::new(solver.mode);
         Ok(solver)
     }
     pub(crate) fn configured(roles: &Roles, dims: Dimensions, synthetic: bool) -> Result<Self> {
@@ -146,14 +148,20 @@ impl Solver {
             ready: false,
             axes,
             mode: Calibration::Neutral,
+            online: None,
             guided: None,
             heading: [None; 13],
         })
+    }
+    /// Time of the last online correction change above 0.5 degree per second.
+    pub(crate) fn settled_us(&self) -> Option<u64> {
+        self.online.as_ref().and_then(Online::settled_us)
     }
     pub(crate) fn reset(&mut self) {
         self.ready = false;
         self.started = None;
         self.guided = None;
+        self.online = Online::new(self.mode);
         self.heading = [None; 13];
         for c in &mut self.channels {
             c.motion = Motion::default();
@@ -230,7 +238,7 @@ impl Solver {
                 return frame;
             }
             self.ready = true;
-            if self.mode != Calibration::Neutral {
+            if self.mode.guided() {
                 self.guided = Some(Guided {
                     from: us,
                     legs: Default::default(),
@@ -248,6 +256,15 @@ impl Solver {
             if let Some((at, q, confidence)) = samples[c.index] {
                 c.motion.update(at, q, confidence > 0.);
                 rot[c.index] = Some(c.motion.predict(us, confidence));
+            }
+        }
+        if let Some(o) = &mut self.online {
+            for side in 0..2 {
+                if let (Some(t), Some(s)) = (rot[2 + side], rot[4 + side]) {
+                    let (ct, cs) = o.step(side, us, t, s);
+                    rot[2 + side] = Some((t * ct).normalize());
+                    rot[4 + side] = Some((s * cs).normalize());
+                }
             }
         }
         if let Some(g) = &mut self.guided {

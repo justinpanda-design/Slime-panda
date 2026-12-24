@@ -66,6 +66,10 @@ pub(super) struct Report {
     /// Ankle RMS of the solver fed the exact mocap rotations: the cost of
     /// the body model alone, before any sensor or network effect.
     pub reference_floor_ankle_rms_mm: Option<f64>,
+    /// Online calibration only: seconds after scoring began when the correction
+    /// last changed by more than 0.5 degree per second (0 = settled before).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settle_s: Option<f64>,
     pub outages: Outages,
     pub network: Network,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +86,7 @@ pub(super) struct Run {
     pub window_ankle: Acc,
 }
 
+#[cfg(test)]
 pub(super) fn run(name: &str, clip: &Clip, profile: Profile, seed: u64) -> Result<Run> {
     run_with(name, clip, profile, profile.params(), seed)
 }
@@ -160,6 +165,12 @@ pub(super) fn run_probed(
 ) -> Result<Run> {
     let stream = |kind: u64, i: u64| Rng::derive(seed, &[rng::tag(name), profile.index(), kind, i]);
     let mut imus: Vec<Imu> = (0..6).map(|i| Imu::new(imu, stream(1, i))).collect();
+    if imu.posture {
+        let n = super::posture::human(&mut stream(4, 0));
+        for (m, q) in imus.iter_mut().zip(n) {
+            m.neutral = q;
+        }
+    }
     let mut links: Vec<Link> = (0..6).map(|i| Link::new(net, stream(2, i))).collect();
     let mut boards: [Board; 6] = std::array::from_fn(|_| Board::default());
     let mut snapshots: Vec<Snapshot> = Vec::with_capacity(6);
@@ -334,6 +345,9 @@ pub(super) fn run_probed(
         knee_mm: knee.stats(),
         knee_angle_deg: angle.stats(),
         reference_floor_ankle_rms_mm: floor.stats().map(|s| s.rms),
+        settle_s: solver
+            .settled_us()
+            .map(|t| t.saturating_sub(clip.start_us()) as f64 * 1e-6),
         outages,
         network: net_stats,
         study: (study.window.is_some() || study.fw.suppress_from_us.is_some()).then(|| {
