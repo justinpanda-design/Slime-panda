@@ -111,6 +111,19 @@ separate decision.
     report kept under ignored `target/verify/`.
 16. Windows Application Control signing path. **Owner** or administrator.
 
+## Owner decisions, 23 December 2026
+
+The owner approved the project as open source and approved the items marked
+**owner** above. What that means in practice:
+
+| Item | Decision | Still needs |
+|---|---|---|
+| License | MIT OR Apache-2.0, same as SlimeVR | nothing |
+| Learned pose prior | approved | AMASS, DIP-IMU and TotalCapture need a sign-in and have non-commercial terms. Start with open CMU data. Keep restricted-data weights out of the repo. |
+| Stillness heartbeat | approved as a protocol and firmware design | flashing real boards is a physical test, done with the owner present |
+| Live VR bridge | approved in principle | a real SteamVR session needs the owner present, plus a fail-safe plan |
+| Windows signing | approved | a code-signing certificate or an administrator policy change, which only the owner can provide. Enforcement is never bypassed. |
+
 ## Merge rules for bot branches
 
 1. Each branch rebases onto `main` and passes `tools/verify.ps1` in full mode.
