@@ -10,6 +10,7 @@ use recording::{load, output, write};
 mod registry;
 mod report;
 mod server;
+mod sim;
 mod skeleton;
 mod tracking;
 mod viewer;
@@ -64,6 +65,8 @@ enum Command {
     },
     /// Score the knee constraint on a local CMU MotionBuilder BVH file
     CmuCheck { input: PathBuf },
+    /// Drive the whole pipeline from CMU mocap through virtual IMUs and network (JSON)
+    MocapSim(sim::Options),
     /// Compare clean and lossy six-board motion with seeded network faults
     NetworkCheck {
         #[arg(long, default_value_t = 42)]
@@ -315,6 +318,9 @@ fn main() -> Result<()> {
         ),
         Command::CmuCheck { input } => {
             println!("{}", serde_json::to_string_pretty(&cmu::check(&input)?)?)
+        }
+        Command::MocapSim(options) => {
+            println!("{}", serde_json::to_string_pretty(&sim::run(options)?)?)
         }
         Command::NetworkCheck { seed, cycles } => println!(
             "{}",
