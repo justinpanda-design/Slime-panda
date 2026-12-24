@@ -3,7 +3,7 @@
 //! decoded with `panda_protocol` and ingested by the production `Board`,
 //! `Solver` and `body::solve`.
 use super::{
-    clip::{Clip, START_US},
+    clip::Clip,
     firmware::{Firmware, IP_UDP, Traffic},
     imu::{Imu, ImuParams},
     net::{Link, NetParams},
@@ -149,7 +149,7 @@ pub(super) fn run_study(
     let mut links: Vec<Link> = (0..6).map(|i| Link::new(net, stream(2, i))).collect();
     let mut boards: [Board; 6] = std::array::from_fn(|_| Board::default());
     let mut snapshots: Vec<Snapshot> = Vec::with_capacity(6);
-    let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
+    let mut solver = Solver::build(&Config::new(clip.calibration()), &synthetic_roles(6), true)?;
     let mut next_send: Vec<u64> = imus.iter().map(|m| m.phase_us).collect();
     // Ordered by (arrival, board, sequence); the datagram rides along.
     let mut wire_queue: BinaryHeap<InFlight> = BinaryHeap::new();
@@ -242,7 +242,7 @@ pub(super) fn run_study(
         if tracking && calibrated_at.is_none() {
             calibrated_at = Some(us);
         }
-        if us >= START_US {
+        if us >= clip.start_us() {
             scored += 1;
             let ready = tracking && f.input_issues.is_empty();
             win.observe(study.window, us, ready);
