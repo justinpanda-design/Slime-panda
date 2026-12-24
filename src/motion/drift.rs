@@ -14,6 +14,8 @@ pub(super) type Pose = [Q; N];
 const SECONDS: f64 = 180.;
 const DT: f64 = 0.01;
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
+/// Tibial rotation per unit knee flexion while walking (screw-home, ~9 deg per 60 deg).
+const SCREW: f64 = 0.15;
 
 pub(super) fn wrap(a: f64) -> f64 {
     a.sin().atan2(a.cos())
@@ -45,19 +47,32 @@ fn evaluate(run: &Run, method: &str, zero_drift: bool, noise: u64) -> Series {
 }
 
 impl Series {
-    fn rms_t(&self) -> Vec<f64> {
-        self.e
-            .iter()
-            .map(|e| (e.iter().map(|x| x * x).sum::<f64>() / N as f64).sqrt())
-            .collect()
-    }
-    fn rel_rms(&self) -> f64 {
-        let s: f64 = self
+    /// Per tick: absolute (RMS over trackers), pelvis-relative (RMS over the
+    /// four leg trackers of error minus pelvis error) and knee (shin minus
+    /// thigh, RMS over legs).
+    fn ticks(&self) -> [Vec<f64>; 3] {
+        let abs = self
             .e
             .iter()
-            .map(|e| (1..N).map(|i| wrap(e[i] - e[0]).powi(2)).sum::<f64>() / 4.)
-            .sum();
-        (s / self.e.len() as f64).sqrt()
+            .map(|e| (e.iter().map(|x| x * x).sum::<f64>() / N as f64).sqrt())
+            .collect();
+        let rel = self
+            .e
+            .iter()
+            .map(|e| ((1..N).map(|i| wrap(e[i] - e[0]).powi(2)).sum::<f64>() / 4.).sqrt())
+            .collect();
+        let knee = self
+            .e
+            .iter()
+            .map(|e| {
+                ((0..2)
+                    .map(|s| wrap(e[3 + s] - e[1 + s]).powi(2))
+                    .sum::<f64>()
+                    / 2.)
+                    .sqrt()
+            })
+            .collect();
+        [abs, rel, knee]
     }
     fn max(&self) -> f64 {
         self.e
@@ -86,15 +101,20 @@ fn rms(v: &[f64]) -> f64 {
     (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt()
 }
 
-/// First time the baseline exceeds 2 degrees, until the method stays within
-/// half the baseline and 3 degrees. `Err` = never, `Ok(None)` = not applicable.
+fn peak(v: &[f64]) -> f64 {
+    v.iter().fold(0., |m, &x| f64::max(m, x))
+}
+
+/// From the first tick the baseline exceeds 2 degrees, the time until the
+/// method stays within half the baseline or 1 degree, whichever is larger.
+/// `Err` = never settles, `Ok(None)` = the baseline never reaches 2 degrees.
 fn converge(base: &[f64], m: &[f64], dt: f64) -> Result<Option<f64>, ()> {
     let Some(start) = base.iter().position(|&b| b > 2_f64.to_radians()) else {
         return Ok(None);
     };
     let bad = (start..base.len())
         .rev()
-        .find(|&k| m[k] > 3_f64.to_radians() || m[k] > 0.5 * base[k]);
+        .find(|&k| m[k] > (0.5 * base[k]).max(1_f64.to_radians()));
     match bad {
         None => Ok(Some(0.)),
         Some(k) if k + 1 == base.len() => Err(()),
@@ -103,27 +123,34 @@ fn converge(base: &[f64], m: &[f64], dt: f64) -> Result<Option<f64>, ()> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Row {
+struct Row {
     pub scenario: String,
     pub method: &'static str,
-    pub rms: f64,
-    pub p95: f64,
-    pub max: f64,
-    pub rel: f64,
+    pub abs_rms: f64,
+    pub abs_p95: f64,
+    pub abs_max: f64,
+    pub rel_rms: f64,
+    pub rel_p95: f64,
+    pub rel_max: f64,
+    pub knee_rms: f64,
     pub ttc: Result<Option<f64>, ()>,
     pub harm_rms: f64,
     pub harm_max: f64,
     pub false_rate: f64,
 }
 
-/// Aggregate over samples (seeds, or clips): mean RMS/p95/relative/harm RMS
-/// and false rate; worst max, harm max and convergence time. Degrees.
-pub(super) fn rows(name: &str, samples: &[Run], base_noise: u64) -> Vec<Row> {
+/// Aggregate over samples (seeds or clips): RMS, p95, harm RMS and false
+/// rate are means; max, harm max and convergence time are worst cases.
+/// Degrees, except the false rate in percent of tracker-ticks.
+fn rows(name: &str, samples: &[Run], base_noise: u64) -> Vec<Row> {
     let deg = f64::to_degrees;
-    let bases: Vec<Series> = samples
+    let bases: Vec<Vec<f64>> = samples
         .iter()
         .enumerate()
-        .map(|(n, r)| evaluate(r, "none", false, base_noise + n as u64))
+        .map(|(n, r)| {
+            let [_, rel, _] = evaluate(r, "none", false, base_noise + n as u64).ticks();
+            rel
+        })
         .collect();
     NAMES
         .iter()
@@ -131,10 +158,13 @@ pub(super) fn rows(name: &str, samples: &[Run], base_noise: u64) -> Vec<Row> {
             let mut row = Row {
                 scenario: name.to_string(),
                 method,
-                rms: 0.,
-                p95: 0.,
-                max: 0.,
-                rel: 0.,
+                abs_rms: 0.,
+                abs_p95: 0.,
+                abs_max: 0.,
+                rel_rms: 0.,
+                rel_p95: 0.,
+                rel_max: 0.,
+                knee_rms: 0.,
                 ttc: Ok(None),
                 harm_rms: 0.,
                 harm_max: 0.,
@@ -144,29 +174,40 @@ pub(super) fn rows(name: &str, samples: &[Run], base_noise: u64) -> Vec<Row> {
                 let noise = base_noise + n as u64;
                 let s = evaluate(run, method, false, noise);
                 let twin = evaluate(run, method, true, noise);
-                let t = s.rms_t();
-                row.rms += rms(&t);
-                row.p95 += p95(&t);
-                row.max = f64::max(row.max, s.max());
-                row.rel += s.rel_rms();
-                row.ttc = match (row.ttc, converge(&bases[n].rms_t(), &t, s.dt)) {
+                let [abs, rel, knee] = s.ticks();
+                row.abs_rms += rms(&abs);
+                row.abs_p95 += p95(&abs);
+                row.abs_max = row.abs_max.max(s.max());
+                row.rel_rms += rms(&rel);
+                row.rel_p95 += p95(&rel);
+                row.rel_max = row.rel_max.max(peak(&rel));
+                row.knee_rms += rms(&knee);
+                row.ttc = match (row.ttc, converge(&bases[n], &rel, s.dt)) {
                     (Err(()), _) | (_, Err(())) => Err(()),
                     (Ok(a), Ok(b)) => Ok(match (a, b) {
                         (Some(a), Some(b)) => Some(a.max(b)),
                         (a, b) => a.or(b),
                     }),
                 };
-                row.harm_rms += rms(&twin.rms_t());
-                row.harm_max = f64::max(row.harm_max, twin.max());
+                let [harm, _, _] = twin.ticks();
+                row.harm_rms += rms(&harm);
+                row.harm_max = row.harm_max.max(twin.max());
                 row.false_rate += twin.false_rate();
             }
             let n = samples.len() as f64;
-            row.rms = deg(row.rms / n);
-            row.p95 = deg(row.p95 / n);
-            row.max = deg(row.max);
-            row.rel = deg(row.rel / n);
-            row.harm_rms = deg(row.harm_rms / n);
-            row.harm_max = deg(row.harm_max);
+            for v in [
+                &mut row.abs_rms,
+                &mut row.abs_p95,
+                &mut row.rel_rms,
+                &mut row.rel_p95,
+                &mut row.knee_rms,
+                &mut row.harm_rms,
+            ] {
+                *v = deg(*v / n);
+            }
+            for v in [&mut row.abs_max, &mut row.rel_max, &mut row.harm_max] {
+                *v = deg(*v);
+            }
             row.false_rate = 100. * row.false_rate / n;
             row
         })
@@ -174,8 +215,8 @@ pub(super) fn rows(name: &str, samples: &[Run], base_noise: u64) -> Vec<Row> {
 }
 
 fn headline() -> String {
-    "| Scenario | Method | RMS | p95 | max | rel RMS | converge s | harm RMS | harm max | false % |\n\
-     |---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+    "| Scenario | Method | abs RMS | abs p95 | abs max | rel RMS | rel p95 | rel max | knee RMS | converge s | harm RMS | harm max | false % |\n\
+     |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
         .to_string()
 }
 
@@ -186,12 +227,24 @@ fn line(r: &Row) -> String {
         Err(()) => "never".to_string(),
     };
     format!(
-        "| {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {:.2} | {:.2} | {:.1} |\n",
-        r.scenario, r.method, r.rms, r.p95, r.max, r.rel, ttc, r.harm_rms, r.harm_max, r.false_rate
+        "| {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {} | {:.2} | {:.2} | {:.1} |\n",
+        r.scenario,
+        r.method,
+        r.abs_rms,
+        r.abs_p95,
+        r.abs_max,
+        r.rel_rms,
+        r.rel_p95,
+        r.rel_max,
+        r.knee_rms,
+        ttc,
+        r.harm_rms,
+        r.harm_max,
+        r.false_rate
     )
 }
 
-const SYNTHETIC: [&str; 9] = [
+const SYNTHETIC: [&str; 11] = [
     "stand",
     "walk",
     "walk_reconnect",
@@ -201,13 +254,15 @@ const SYNTHETIC: [&str; 9] = [
     "slow_twist",
     "biased_ref",
     "walk_all_drift_x3",
+    "walk_torso_turned",
+    "walk_toe_out",
 ];
 
 /// Build a synthetic scenario for one seed. Truth is shared with the
 /// zero-drift twin that `rows` derives from the same `Run`.
 fn synthetic(name: &str, seed: u64) -> Run {
     let mut rng = Rng::new(seed);
-    let walking = |t: f64| world::walk(t, 0., 4.);
+    let walking = |t: f64| world::walk(t, 0., SCREW);
     let truth = match name {
         "stand" => world::series(DT, SECONDS, |_| world::stand()),
         "walk" | "walk_reconnect" | "walk_all_drift_x3" => world::series(DT, SECONDS, walking),
@@ -222,7 +277,7 @@ fn synthetic(name: &str, seed: u64) -> Run {
                     (150., -90., 3.),
                 ],
             );
-            world::walk(t, psi, 4.)
+            world::walk(t, psi, SCREW)
         }),
         "pivot" => world::series(DT, SECONDS, world::pivot),
         "seated" => world::series(DT, SECONDS, world::seated),
@@ -230,8 +285,21 @@ fn synthetic(name: &str, seed: u64) -> Run {
             sway: 0.15_f64.to_radians() * (t - 20.).clamp(0., 120.),
             ..world::stand()
         }),
+        // Gait traps: true, sustained offsets between the pelvis and the legs.
+        "walk_torso_turned" => world::series(DT, SECONDS, |t| Body {
+            sway: world::walk(t, 0., SCREW).sway
+                + 20_f64.to_radians()
+                    * world::smooth((t - 40.) / 20.)
+                    * (1. - world::smooth((t - 140.) / 20.)),
+            ..world::walk(t, 0., SCREW)
+        }),
+        "walk_toe_out" => world::series(DT, SECONDS, |t| {
+            let mut b = world::walk(t, 0., SCREW);
+            b.leg_yaw[0] = 12_f64.to_radians() * world::smooth((t - 40.) / 20.);
+            b
+        }),
         "biased_ref" => world::series(DT, SECONDS, |t| {
-            world::walk(t, world::turns(t, &[(120., 60., 3.)]), 4.)
+            world::walk(t, world::turns(t, &[(120., 60., 3.)]), SCREW)
         }),
         _ => panic!("unknown scenario {name}"),
     };
@@ -275,7 +343,7 @@ fn broad(name: &str, seed: u64, traces: &Traces) -> Run {
     };
     let truth = world::series(DT, SECONDS, |t| {
         if walking {
-            world::walk(t, 0., 4.)
+            world::walk(t, 0., SCREW)
         } else {
             world::stand()
         }
@@ -292,7 +360,7 @@ const BROAD: [&str; 3] = ["broad_walk_x0.3", "broad_walk_x1", "broad_stand_x0.3"
 
 /// A method is promotable only if it never regresses a scenario beyond small
 /// tolerances and still helps in at least half of the drifting scenarios.
-pub(super) fn dominates(rows: &[Row], method: &str) -> bool {
+fn dominates(rows: &[Row], method: &str) -> bool {
     let mut helped = 0;
     let mut drifting = 0;
     let mut names: Vec<&str> = rows.iter().map(|r| r.scenario.as_str()).collect();
@@ -304,17 +372,23 @@ pub(super) fn dominates(rows: &[Row], method: &str) -> bool {
                 .unwrap()
         };
         let (b, r) = (get("none"), get(method));
-        if r.rms > b.rms + 0.25 || r.p95 > b.p95 + 0.5 || r.max > b.max + 1. || r.harm_max > 1. {
+        // No tail or mean regression on any scenario, and no more than one
+        // degree of self-inflicted error on the drift-free twin.
+        if r.rel_rms > b.rel_rms + 0.25
+            || r.rel_p95 > b.rel_p95 + 0.5
+            || r.rel_max > b.rel_max + 1.
+            || r.abs_max > b.abs_max + 1.
+            || r.harm_max > 1.
+        {
             return false;
         }
-        if b.rms > 2. {
+        if b.rel_rms > 2. {
             drifting += 1;
-            helped += usize::from(r.rms < 0.8 * b.rms);
+            helped += usize::from(r.rel_rms < 0.8 * b.rel_rms);
         }
     }
     helped * 2 >= drifting
 }
-
 fn report(rows: &[Row]) {
     let mut out = headline();
     rows.iter().for_each(|r| out += &line(r));
@@ -424,9 +498,23 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         );
+        // Findings recorded in docs/drift.md. Each method fails a trap.
+        let get = |s, m| find(&all, s, m);
+        assert!(get("stand", "zupt").rel_rms < 0.1 * get("stand", "none").rel_rms);
+        assert!(get("slow_twist", "zupt").harm_max > 10.);
+        assert!(get("walk", "hinge").knee_rms < 0.5 * get("walk", "none").knee_rms);
+        assert!(get("walk", "hinge").harm_max > 2.);
+        assert!(get("seated", "hinge").harm_max > 10.);
+        assert!(get("walk", "rate").knee_rms < 0.2 * get("walk", "none").knee_rms);
+        assert!(get("walk", "rate").harm_max > 1.);
+        assert!(get("walk", "gait").rel_rms < 0.3 * get("walk", "none").rel_rms);
+        assert!(get("biased_ref", "gait").rel_rms < get("biased_ref", "none").rel_rms);
+        for trap in ["walk_torso_turned", "walk_toe_out"] {
+            assert!(get(trap, "gait").harm_max > 10.);
+        }
         assert!(
             NAMES[1..].iter().all(|m| !dominates(&all, m)),
-            "promote nothing: see docs/drift.md"
+            "a method now dominates: re-evaluate the promotion decision in docs/drift.md"
         );
     }
 
@@ -471,7 +559,7 @@ mod tests {
         let clips: Vec<_> = files.iter().map(|f| world::bvh(f).unwrap()).collect();
         let dt = 1. / 120.;
         let frames: usize = clips.iter().map(Vec::len).sum();
-        println!("{frames} CMU frames");
+        assert_eq!(frames, 66_225, "CMU corpus changed");
         let run = |truth: Vec<Pose>, seed: u64, scale: f64| {
             let drift = world::synthetic_drift(&mut Rng::new(seed), truth.len(), dt, scale);
             Run { dt, truth, drift }
@@ -494,5 +582,7 @@ mod tests {
             .collect();
         all.extend(rows("cmu_clips_x3", &single, 4000));
         report(&all);
+        assert!(NAMES[1..].iter().all(|m| !dominates(&all, m)));
+        assert!(find(&all, "cmu_session", "gait").harm_max > 10.);
     }
 }

@@ -116,7 +116,7 @@ impl Method for HingeKalman {
         let mut c = [0.; N];
         for s in 0..2 {
             self.kf[s].predict(self.dt);
-            if self.tick % self.hop == 0 {
+            if self.tick.is_multiple_of(self.hop) {
                 let z = hinge_offset(m[THIGH[s]], m[SHIN[s]]);
                 if let Some(z) = z
                     && (self.kf[s].updates == 0
@@ -176,7 +176,7 @@ impl Method for StillBias {
                     .normalize()
             };
         }
-        if self.tick % self.hop == 0 {
+        if self.tick.is_multiple_of(self.hop) {
             self.snaps.push_back(self.smooth);
             if self.snaps.len() > 5 {
                 self.snaps.pop_front();
@@ -305,7 +305,7 @@ impl Method for GaitConsensus {
             self.legs.pop_front();
             self.pelvis.pop_front();
         }
-        if self.legs.len() == self.window && self.tick % self.hop == 0 {
+        if self.legs.len() == self.window && self.tick.is_multiple_of(self.hop) {
             self.evaluate();
         }
         self.tick += 1;
@@ -357,7 +357,7 @@ impl Method for HingeRate {
         for s in 0..2 {
             self.kf[s].predict(self.dt);
         }
-        if self.tick % self.hop == 0 {
+        if self.tick.is_multiple_of(self.hop) {
             if self.tick > 0 {
                 for s in 0..2 {
                     let rate = |i: usize| {
@@ -373,7 +373,7 @@ impl Method for HingeRate {
                     if self.rows[s].len() > 50 {
                         self.rows[s].pop_front();
                     }
-                    if self.rows[s].len() == 50 && (self.tick / self.hop) % 10 == 0 {
+                    if self.rows[s].len() == 50 && (self.tick / self.hop).is_multiple_of(10) {
                         self.evaluate(s);
                     }
                 }

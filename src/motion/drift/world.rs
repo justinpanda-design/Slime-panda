@@ -110,7 +110,7 @@ impl Traces {
             .map(|k| {
                 std::array::from_fn(|i| {
                     let pick = (i + seed as usize) % 3;
-                    let sign = if (i + seed as usize) % 2 == 0 {
+                    let sign = if (i + seed as usize).is_multiple_of(2) {
                         1.
                     } else {
                         -1.
@@ -159,8 +159,9 @@ pub(super) fn stand() -> Body {
     }
 }
 
-/// One stride per second, +-25 degree hip swing, knee flexion up to 35 degrees.
-pub(super) fn walk(t: f64, psi: f64, foot_out_deg: f64) -> Body {
+/// One stride per second, +-25 degree hip swing, knee flexion 5-35 degrees,\r
+/// tibial rotation screw radians per radian of flexion beyond 5 degrees.
+pub(super) fn walk(t: f64, psi: f64, screw: f64) -> Body {
     let p = TAU * t;
     let mut b = Body {
         psi,
@@ -172,7 +173,9 @@ pub(super) fn walk(t: f64, psi: f64, foot_out_deg: f64) -> Body {
         b.thigh[s] = 25_f64.to_radians() * phase.sin();
         let knee = 5_f64.to_radians() + 30_f64.to_radians() * (1. - (phase - 1.).cos()) / 2.;
         b.shin[s] = b.thigh[s] - knee;
-        b.twist[s] = foot_out_deg.to_radians() * if s == 0 { 1. } else { -1. };
+        // Screw-home: tibial rotation grows with flexion; zero at the standing\r
+        // calibration pose so the neutral alignment cannot absorb it.\r
+        b.twist[s] = screw * (knee - 5_f64.to_radians()) * if s == 0 { 1. } else { -1. };
     }
     b
 }
