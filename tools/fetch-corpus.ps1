@@ -64,6 +64,9 @@ $n = Copy-Verified $eval {
 Write-Host "CMU evaluation clips verified: $n"
 
 if ($Train) {
+    # Start clean: a restored build cache can hold an older layout.
+    $trainDir = Join-Path $root 'target\cmu-train'
+    if (Test-Path $trainDir) { Remove-Item -Recurse -Force $trainDir }
     $rows = @(Import-Csv (Join-Path $PSScriptRoot 'cmu-train.csv'))
     $n = Copy-Verified $rows { param($r) Join-Path $src ('data\' + $r.path) } { param($r) Join-Path $root ('target\cmu-train\' + (Split-Path $r.path -Leaf)) }
     Write-Host "CMU training clips verified: $n"
