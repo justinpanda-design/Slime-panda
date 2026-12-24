@@ -1,0 +1,87 @@
+[
+  {
+    "step": "baseline",
+    "exit": 0,
+    "seconds": 13.1
+  },
+  {
+    "step": "calibration-posture-neutral",
+    "exit": 0,
+    "seconds": 13.2
+  },
+  {
+    "step": "calibration-posture-control",
+    "exit": 0,
+    "seconds": 13.8
+  },
+  {
+    "step": "calibration-posture-swing-yaw",
+    "exit": 0,
+    "seconds": 13.6
+  },
+  {
+    "step": "calibration-posture-axis",
+    "exit": 0,
+    "seconds": 18.0
+  },
+  {
+    "step": "calibration-posture-knee",
+    "exit": 0,
+    "seconds": 18.1
+  },
+  {
+    "step": "calibration-posture-online",
+    "exit": 0,
+    "seconds": 18.1
+  },
+  {
+    "step": "calibration-posture-oracle",
+    "exit": 0,
+    "seconds": 12.9
+  },
+  {
+    "step": "stillness",
+    "exit": 0,
+    "seconds": 370.5
+  },
+  {
+    "step": "drift",
+    "exit": 0,
+    "seconds": 49.3
+  },
+  {
+    "step": "prior-gap-study",
+    "exit": 101,
+    "seconds": 0.4
+  },
+  {
+    "step": "connectivity-profiles",
+    "exit": 0,
+    "seconds": 22.6
+  },
+  {
+    "step": "connectivity-timestamps",
+    "exit": 0,
+    "seconds": 12.3
+  },
+  {
+    "step": "sim-corpus",
+    "exit": 0,
+    "seconds": 5.6
+  },
+  {
+    "step": "cmu-corpus",
+    "exit": 0,
+    "seconds": 25.5
+  },
+  {
+    "step": "broad-optical",
+    "exit": 0,
+    "seconds": 0.2
+  },
+  {
+    "step": "uncertainty",
+    "exit": 0,
+    "seconds": 0.5
+  }
+]
