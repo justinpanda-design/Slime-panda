@@ -98,7 +98,7 @@ pub struct Options {
     #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]
     anchors: Option<u16>,
     #[command(flatten)]
-    config: Config,
+    pub(crate) config: Config,
 }
 struct Site {
     latest: Arc<Mutex<Vec<u8>>>,

@@ -1,5 +1,5 @@
 use super::{Dashboard, Options, serve};
-use crate::{body::ROLES, registry, viewer};
+use crate::{body::ROLES, calibration::Calibration, registry, viewer};
 use anyhow::{Result, ensure};
 use serde_json::json;
 use std::{
@@ -40,6 +40,10 @@ struct Panel {
     worker: Option<JoinHandle<Result<()>>>,
     roles: BTreeMap<String, String>,
     viewer: bool,
+    /// Experimental `serve --stillness`.
+    stillness: bool,
+    /// Experimental `serve --calibration axis-gated`.
+    walk: bool,
     error: String,
 }
 
@@ -71,6 +75,20 @@ impl Panel {
             return self.stop();
         }
         ensure!(self.worker.is_none(), "Stop the server first.");
+        if let Some(rest) = path.strip_prefix("/option/") {
+            let (name, value) = rest.split_once('/').unwrap_or((rest, ""));
+            let on = match value {
+                "on" => true,
+                "off" => false,
+                _ => anyhow::bail!("Invalid option value"),
+            };
+            match name {
+                "stillness" => self.stillness = on,
+                "walk" => self.walk = on,
+                _ => anyhow::bail!("Unknown option"),
+            }
+            return Ok(());
+        }
         let state = self.settings.state.clone();
         if let Some(key) = path.strip_prefix("/assign/") {
             let parts = key.split('/').collect::<Vec<_>>();
@@ -103,6 +121,9 @@ impl Panel {
         );
         let mut body = viewer::Options::default();
         body.viewer = self.viewer.then_some(8787);
+        if self.walk {
+            body.config.calibration = Calibration::AxisGated;
+        }
         let ip = if self.settings.local_only {
             Ipv4Addr::LOCALHOST
         } else {
@@ -117,7 +138,7 @@ impl Panel {
             json: false,
             profile: false,
             capture: None,
-            stillness: false,
+            stillness: self.stillness,
         };
         self.monitor = Arc::default();
         let monitor = self.monitor.clone();
@@ -159,6 +180,7 @@ impl Panel {
             "running": self.worker.is_some(), "local": self.settings.local_only,
             "viewer": self.viewer, "roles": self.roles, "choices": ROLES,
             "server": *self.monitor.latest.lock().unwrap(), "error": self.error,
+            "options": {"stillness": self.stillness, "walk": self.walk},
         });
         viewer::reply(&mut socket, "application/json", &serde_json::to_vec(&data)?)?;
         Ok(())
@@ -218,4 +240,24 @@ pub fn open(settings: Settings) -> Result<()> {
         }
     }
     panel.stop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Panel;
+
+    #[test]
+    fn options_toggle_only_while_stopped_and_reject_bad_input() {
+        let mut p = Panel::default();
+        p.action("/option/stillness/on").unwrap();
+        p.action("/option/walk/on").unwrap();
+        assert!(p.stillness && p.walk);
+        p.action("/option/walk/off").unwrap();
+        assert!(!p.walk);
+        assert!(p.action("/option/walk/maybe").is_err());
+        assert!(p.action("/option/unknown/on").is_err());
+        p.worker = Some(std::thread::spawn(|| Ok(())));
+        assert!(p.action("/option/stillness/off").is_err());
+        assert!(p.stillness);
+    }
 }

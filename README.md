@@ -28,6 +28,10 @@ dashboard open while testing; refreshing or closing it requests a stop.
 Two minutes without a dashboard connection also stops the server.
 Use `dashboard --local-only --state target/panel-test` to test locally
 with a separate registry. The dashboard cannot provision Wi-Fi or drive SteamVR.
+Two experimental options sit under the Start button and lock while the server runs:
+**Keep still trackers live** (`--stillness`) and **Refine leg calibration while
+walking** (`--calibration axis-gated`; walk a few steps after the neutral pose).
+Both are off by default and tested in simulation only.
 
 ## See the skeleton
 

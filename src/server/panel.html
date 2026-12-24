@@ -37,6 +37,9 @@ table{margin-top:16px;border-collapse:collapse;width:100%;white-space:nowrap;tex
 td,th{border-top:1px solid #293545;padding:12px 10px 12px 0}
 select{font-size:14px;padding:6px}
 details{margin:18px 4px;color:#a8bbcf}summary{cursor:pointer;color:#d2e0ed}
+fieldset{margin:18px 0 0;border:1px solid #293545;border-radius:12px;padding:4px 16px 14px}
+legend{color:#a8bbcf;font-size:13px;padding:0 6px}
+fieldset label small{display:block;margin-left:25px}
 @media(max-width:750px){.metrics{grid-template-columns:repeat(2,1fr)}section{padding:15px}main{padding-top:16px}}
 </style>
 <main>
@@ -63,6 +66,11 @@ details{margin:18px 4px;color:#a8bbcf}summary{cursor:pointer;color:#d2e0ed}
  </div>
  </div>
  <label id="confirm"><input type="checkbox" id="trust">I'm on a trusted private network. Allow tracker discovery on all network interfaces.</label>
+ <fieldset id="options">
+ <legend>Experimental · off by default · tested in simulation only</legend>
+ <label><input type="checkbox" id="opt-stillness">Keep still trackers live <small>Checks trackers every 100 ms instead of 500 ms.</small></label>
+ <label><input type="checkbox" id="opt-walk">Refine leg calibration while walking <small>After the neutral pose, walk a few steps.</small></label>
+ </fieldset>
  <p id="error" role="alert"></p>
 </section>
 <div class="metrics">
@@ -87,7 +95,7 @@ details{margin:18px 4px;color:#a8bbcf}summary{cursor:pointer;color:#d2e0ed}
 <li>Use trackers already configured for the same local network as this PC. Close the official server. Only enable discovery on a trusted private network.</li>
 <li>Start the server, then power on each tracker separately. Watch for its board number and sensor rate. If nothing appears, check Wi-Fi, network isolation, and private-network firewall access for UDP 6969.</li>
 <li>Stop the server and select a body role for each sensor. Changes save automatically. Clear a role before moving it to a different sensor.</li>
-<li>Choose Start with 3D, then Open 3D viewer. Stand upright with feet parallel and arms at your sides until calibration completes. If needed, restart the trackers to reconnect.</li>
+<li>Choose Start with 3D, then Open 3D viewer. Stand upright with feet parallel and arms at your sides until calibration completes. If you turned on leg calibration while walking, walk a few normal steps afterwards. If needed, restart the trackers to reconnect.</li>
 <li>Keep this dashboard open while testing. Stop the server before returning to SlimeVR. SteamVR output is unavailable.</li>
 </ol></details>
 </main>
@@ -108,6 +116,11 @@ function render(data){
  $('status').textContent=running?(s?'Listening':'Starting…'):'Stopped';
  $('status').className=running?'light':'';
  $('confirm').hidden=local||running;
+ const o=data.options||{};
+ $('opt-stillness').checked=!!o.stillness;
+ $('opt-walk').checked=!!o.walk;
+ $('opt-stillness').disabled=$('opt-walk').disabled=running||busy;
+ $('options').title=running?'Stop the server to change options.':'';
  $('network').textContent=local?'Local test · This PC only':'Wi-Fi tracker server';
  $('address').textContent=running?'UDP 6969 · '+(local?'Loopback':'All interfaces'):'UDP 6969 · Close SlimeVR Server first.';
  $('start').hidden=running;
@@ -169,6 +182,7 @@ async function request(path){
  }finally{busy=false;controls()}
 }
 $('trust').onchange=controls;
+for(const name of ['stillness','walk'])$('opt-'+name).onchange=e=>request(`/option/${name}/${e.target.checked?'on':'off'}`);
 for(const name of ['start','stop','view'])$(name).onclick=()=>request('/'+name);
 window.addEventListener('pagehide',()=>fetch('/stop',{method:'POST',headers:{'X-Panda':'panel'},keepalive:true}));
 request('/status');
