@@ -2,6 +2,7 @@ mod baseline;
 mod body;
 mod bridge;
 mod cmu;
+mod connectivity;
 mod motion;
 mod space;
 use panda_protocol as protocol;
