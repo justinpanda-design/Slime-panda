@@ -103,3 +103,23 @@ Where they cannot match:
   compared.
 - Neither old path drives hands or `reset`; those checks compare SVN3 against
   the same session without them.
+
+### CMU motion capture
+
+When `target/cmu-validation/` holds the pinned clips (docs/pose-validation.md),
+`cmu_clips_under_packet_faults_match_a_direct_drive` converts a clip to the six
+leg and torso boards (a one-second neutral approach, then 120 Hz frames
+interpolated onto 2 ms ticks). It applies the same loss, delay, duplication and
+outage generator as the synthetic sessions, with a fixed head anchor, and
+compares the SVN3 player with a direct drive of the same records. Without the
+clips the test prints a skip. Nothing is tuned on a clip.
+
+Clips `02_01` (3.9 s) and `01_07` (30 s, capped) run under four fault schedules
+each: clean; 15% loss and 0 to 40 ms delay with an all-board outage at 2,000 ms;
+a moving-thigh outage; staggered thighs with 5% loss and 0 to 20 ms delay.
+Board rows are identical on every tick, eligibility is identical, joints differ
+by under 1e-6 m, and accepted packets equal the simulator's source-order count.
+On `01_07`, 28,387 of 30,000 leg ticks stay eligible under the all-board outage
+with 2,141 random and 540 outage drops, against 29,500 clean. Replay ran at
+about 500x real time (30 s of virtual time in 0.057 to 0.060 s, release build,
+player and observers only; generation and encoding excluded).

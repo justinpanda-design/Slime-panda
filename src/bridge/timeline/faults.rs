@@ -39,7 +39,7 @@ impl Schedule {
 }
 
 // Board, source us, sequence, pitch, duplicated.
-type Arrival = (usize, u64, u64, f64, bool);
+type Arrival = (usize, u64, u64, [f64; 4], bool);
 
 /// What only the simulator knows.
 #[derive(Default, Debug)]
@@ -51,14 +51,14 @@ pub(super) struct Truth {
     pub in_flight_at_end: u64,
 }
 
-fn packet(board: usize, us: u64, seq: u64, pitch: f64) -> Packet {
+fn packet(board: usize, us: u64, seq: u64, q: [f64; 4]) -> Packet {
     Packet {
         board: board as u16 + 1,
         us,
         seq,
         kind: 17,
         rssi: None,
-        rotations: vec![(0, Q::from_rotation_x(pitch).to_array())],
+        rotations: vec![(0, q)],
         metadata: Default::default(),
     }
 }
@@ -76,6 +76,26 @@ fn head(us: u64, at: V) -> Record {
 /// The partial/staggered loss, stationary heartbeat, delay, duplication and
 /// reversal schedules of `soak::network::trial_at`, draw for draw.
 pub(super) fn network(s: &Schedule) -> (Vec<Record>, Truth) {
+    generate(s, |ms, moving, _| {
+        let motion = if s.sharp && (4800..6800).contains(&ms) {
+            network::sharp_step(ms, moving)
+        } else {
+            soak::reference(ms, moving)
+        };
+        let q = motion.pitch.map(|p| Q::from_rotation_x(p).to_array());
+        (motion.head, motion.pitch, q)
+    })
+}
+
+/// Per-tick source for `generate`: head position, per-board scalar used only
+/// by stationary suppression (NaN never suppresses), and board rotations.
+pub(super) type Source = (V, [f64; 6], [[f64; 4]; 6]);
+
+/// Apply a fault schedule to any motion source (`ms` of cycle, moving side).
+pub(super) fn generate(
+    s: &Schedule,
+    mut motion: impl FnMut(u64, usize, u64) -> Source,
+) -> (Vec<Record>, Truth) {
     let (begin, end) = s.window();
     let scheduled = s.gap.is_some();
     let policy = s.gap.unwrap_or(Gap::all(0)).policy;
@@ -90,16 +110,12 @@ pub(super) fn network(s: &Schedule) -> (Vec<Record>, Truth) {
         let us = tick * TICK;
         let ms = us / 1000 % 10_000;
         let moving = (tick / 5000 % 2) as usize;
-        let motion = if s.sharp && (4800..6800).contains(&ms) {
-            network::sharp_step(ms, moving)
-        } else {
-            soak::reference(ms, moving)
-        };
         if tick % 5 != 0 {
             continue;
         }
-        heads[tick as usize] = Some(head(us, motion.head));
-        for (i, pitch) in motion.pitch.into_iter().enumerate() {
+        let (head_at, pitches, rotations) = motion(ms, moving, tick);
+        heads[tick as usize] = Some(head(us, head_at));
+        for (i, pitch) in pitches.into_iter().enumerate() {
             let drop = network::draw(&mut state) % 100;
             let lag = network::draw(&mut state) % (1 + s.delay / 2);
             let duplicate = network::draw(&mut state).is_multiple_of(100)
@@ -122,7 +138,7 @@ pub(super) fn network(s: &Schedule) -> (Vec<Record>, Truth) {
                 truth.random_drops += 1;
             } else {
                 let at = if stress { tick + lag } else { tick } as usize;
-                let entry = (i, us, sequences[i], pitch, stress && duplicate);
+                let entry = (i, us, sequences[i], rotations[i], stress && duplicate);
                 match arrivals.get_mut(at) {
                     Some(slot) => slot.push(entry),
                     None => truth.in_flight_at_end += 1,
@@ -135,13 +151,13 @@ pub(super) fn network(s: &Schedule) -> (Vec<Record>, Truth) {
     for (tick, slot) in arrivals.into_iter().enumerate() {
         let us = tick as u64 * TICK;
         records.extend(heads[tick].take());
-        for (i, sent, seq, pitch, duplicate) in slot {
+        for (i, sent, seq, rotation, duplicate) in slot {
             // Source order is simulator knowledge; the board must agree with it.
             if sent == 0 || sent > sources[i] {
                 sources[i] = sent;
                 truth.expected_accepted[i] += 1;
             }
-            let packet = packet(i, us, seq, pitch);
+            let packet = packet(i, us, seq, rotation);
             if duplicate {
                 records.push(Record::Packet {
                     packet: copy(&packet),

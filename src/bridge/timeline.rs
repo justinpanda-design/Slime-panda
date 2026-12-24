@@ -19,6 +19,8 @@ mod equivalence;
 #[cfg(test)]
 mod faults;
 #[cfg(test)]
+mod mocap;
+#[cfg(test)]
 mod tests;
 
 const HEADER: &str = "SVN3 synthetic";

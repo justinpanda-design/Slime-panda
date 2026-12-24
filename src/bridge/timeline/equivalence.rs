@@ -262,12 +262,12 @@ fn silence_schedules_match_the_soak_path() -> Result<()> {
     }
     Ok(())
 }
-type Rows = Vec<(u16, u8, &'static str, Option<u64>, u64)>;
+pub(super) type Rows = Vec<(u16, u8, &'static str, Option<u64>, u64)>;
 
-struct Tick {
-    rows: Rows,
-    rotations: Vec<[f64; 4]>,
-    joints: [Option<V>; 3],
+pub(super) struct Tick {
+    pub(super) rows: Rows,
+    pub(super) rotations: Vec<[f64; 4]>,
+    pub(super) joints: [Option<V>; 3],
 }
 
 fn tick(snapshots: &[Snapshot], joints: [Option<V>; 3]) -> Tick {
@@ -285,7 +285,7 @@ fn tick(snapshots: &[Snapshot], joints: [Option<V>; 3]) -> Tick {
 }
 
 // The same events, driven the way `soak` drives them: no SVN3 text, no player.
-fn direct(records: &[Record], ticks: u64) -> Result<Vec<Tick>> {
+pub(super) fn direct(records: &[Record], ticks: u64) -> Result<Vec<Tick>> {
     let mut boards: [Board; 6] = std::array::from_fn(|_| Board::default());
     let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut session = Session::default();
@@ -314,7 +314,7 @@ fn direct(records: &[Record], ticks: u64) -> Result<Vec<Tick>> {
     Ok(out)
 }
 
-fn replayed(records: &[Record]) -> Result<Vec<Tick>> {
+pub(super) fn replayed(records: &[Record]) -> Result<Vec<Tick>> {
     let data = faults::encode(records);
     let mut out = Vec::new();
     replay(
