@@ -56,6 +56,8 @@ jobs:
             $script:log += [pscustomobject]@{ step = $name; exit = $code; seconds = [math]::Round($w.Elapsed.TotalSeconds, 1) }
             "::notice title=$name::exit $code in $([math]::Round($w.Elapsed.TotalSeconds,1)) s"
           }
+ 
+ 
           Step baseline { & $app mocap-sim --all --profile all }
           foreach ($m in 'neutral','control','swing-yaw','axis','knee','online','oracle') {
             Step "calibration-posture-$m" { & $app mocap-sim --all --profile all --posture --calibration $m }
