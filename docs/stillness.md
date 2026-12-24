@@ -1,6 +1,6 @@
 # Stillness heartbeat: telling a still tracker from a dead one
 
-**Status: simulation only, 23 December 2026, branch `panda/stillness`.** Nothing here was
+**Status: simulation only, 23 December 2026, branches `panda/stillness` and `panda/stillness-live` (section 7: the liveness rule is in production code, off by default).** Nothing here was
 built into firmware, flashed or run on a tracker. Network and IMU numbers are the
 assumptions in `docs/simulation.md`.
 
@@ -70,14 +70,12 @@ Any new rotation cancels the hold. `quiet-N` accepts a heartbeat only if
 and lost makes the tracker's quiet time shorter than the server's. Late and duplicate
 datagrams are rejected by real sequence number before any of this.
 
-### Change needed in `src/tracking.rs` (not made, owned by another bot)
+### Change in `src/tracking.rs` (made, section 7)
 
-Add `still_until: u64` to `Sensor`. On an accepted proof set it to `arrival + hold`. In
-`fill_snapshot`, treat `elapsed >= STALE` as live while `now < still_until`, suppress
-prediction (rate 0) and keep confidence from the proof age. That removes the extra 100 ms
-the wrapper pays after a hold lapses, so the withdrawal times below would fall by about
-100 ms. Expose `Packet`'s type-0 tail to `Board::ingest` (parse in the server loop with
-`stillness::parse`).
+`Liveness` (an option on `Board`, default `None` = off) adds `still_until` and `proof_us`
+to `Sensor`. The `liveness` and `contiguous` rules below run in production; sections 4 and
+5 were measured with the earlier wrapper. `quiet-N` still needs the type-0 tail parsed in
+the server loop with `stillness::parse` and keeps the wrapper in `src/sim/still.rs`.
 
 ## 3. Failure cases
 
@@ -177,3 +175,94 @@ Limits: one seed; single sensor per board; the dead board is always the left shi
 disabled; hold not simulated for real firmware; the lossy net is an assumption; no
 quantisation of `quiet_ms` jitter on the device; wrapper renumbers sequences so
 `Board` hole statistics are zero in these runs.
+
+## 7. Liveness rule in production (`src/tracking.rs`)
+
+Option: `Board::liveness: Option<Liveness>`, default `None`. With `None` no line of the
+old behaviour changes (all earlier tests pass unchanged). Fields: `cadence_us` (the
+server's poll period), `k`, `margin_us` (hold = `k * cadence + margin`, 130 ms at
+100 ms / k = 1 / 30 ms), `cap_us` (longest hold one proof can give, 500 ms),
+`hole_tolerance` (largest sequence gap accepted between rotation and proof; 0 releases on
+any hole, `u64::MAX` ignores holes), `max_still_us` (optional hard limit counted from the
+last rotation). `Liveness::RECOMMENDED` is 100 ms, k = 1, 30 ms, cap 500 ms, tolerance 0,
+no `max_still_us`.
+
+Behaviour, per accepted datagram:
+
+- A type 0, 12 or 19 datagram holds every sensor of the board that has a rotation and a
+  normal status, until `arrival + hold`. Not extended by a late, duplicate or ping datagram.
+- While held, and past the 100 ms expiry, the sensor is `live` at its last quaternion, with
+  `hz` 0 (no extrapolation), `age_us` = age of the newest proof, and confidence falling
+  linearly from 1 to 0 over the hold.
+- Release at once: any rotation of that sensor; a handshake; a sensor status change; a
+  sequence hole larger than `hole_tolerance` (proofs then do not count until the next
+  rotation); a lapse of proofs (no proof within the hold = missed reply).
+- A rotation arriving after a gap inside a valid hold does not start stall recovery (a
+  50 ms gap is normally a network stall; here the board was proven alive). Without this the
+  first rotations after stillness were `recovering` for about 12 ms.
+
+Cap semantics: `cap_us` bounds what one proof gives, so the ghost window after a real
+disconnect is at most the hold, however long the sensor was still. A literal limit "never
+held more than 500 ms past the last rotation" is `max_still_us = Some(500_000)`: it works
+as a limit but removes still support after half a second (row `max500` below: 0%
+availability in a window that starts 1 s after the freeze), so it is off by default. A
+dead IMU on a live board is held until its type 15 status change (about 2 s) unless it is set.
+
+`src/sim/still.rs` now only sets `Board::liveness` for `liveness`, `contiguous` and the new
+`tolerant-N` modes and passes datagrams through unchanged. The synthetic 100 Hz refresh
+and the renumbering are gone for those modes.
+
+### Results (development split, 39 clips, seed 1, `--all --stillness`)
+
+Ghost = mean (p95 / max) ms from the start of the `dead` window to withdrawal, `dead`
+clean. Hold 130 ms unless `hold2` (230 ms). All configs poll at 100 ms.
+
+| Config | Still clean | Still lossy | Dead clean avail | Ghost ms mean (p95 / max) | Dead lossy ghost mean (p95 / max) |
+|---|---:|---:|---:|---|---|
+| earlier wrapper `liveness-poll-100` | 100% | 87.3% | 8.4% | 168 (222 / 222) | 119 (222 / 226) |
+| `liveness-poll-100` (production) | 100% | 70.5% | 3.9% | **78** (132 / 132) | 54 (130 / 136) |
+| `liveness-hold2-poll-100` | 100% | **90.3%** | 8.9% | 178 (232 / 232) | 137 (230 / 236) |
+| `contiguous-poll-100` (tolerance 0) | 100% | 2.2% | 3.9% | 78 (132 / 132) | 4 (62 / 104) |
+| `tolerant1-poll-100` | 100% | 43.6% | 3.9% | 78 (132 / 132) | 42 (130 / 136) |
+| `tolerant2-poll-100` | 100% | 52.1% | 3.9% | 78 (132 / 132) | 44 (130 / 136) |
+| `tolerant4-poll-100` | 100% | 59.0% | 3.9% | 78 (132 / 132) | 44 (130 / 136) |
+| `tolerant2-hold2-poll-100` | 100% | 67.0% | 8.9% | 178 (232 / 232) | 113 (230 / 236) |
+| `liveness-poll-100-max500` | 0% | 0% | 0% | none | none |
+| `current` | 0% | 0% | 0% | none | none |
+
+Reading it:
+
+1. Clean still availability reproduces: 100%. The ghost window falls from 168 to 78 ms
+   (90 ms; the old wrapper paid the 100 ms production expiry after each hold lapsed, so its
+   effective hold was about 230 ms).
+2. The old lossy figure (87.3%) reproduces only at the same effective hold: `hold2`
+   (230 ms) gives 90.3% with a 178 ms ghost (old: 168). At the strict 130 ms hold, one lost
+   or late proof ends the hold and lossy availability
+   is 70.5%. The choice is a direct trade: each extra 100 ms of hold buys about 20 points
+   of lossy availability and costs 100 ms of ghost.
+3. The ghost window is bounded by the hold in every config and both networks: the maximum
+   observed is hold + 2 ms (132 and 232 ms; lossy 136 and 236); held-out clips: max 132 and 232 ms on both networks
+   (`target/still/prod.json`, not committed). It does not grow with how long the wearer was still.
+4. Burst-aware tuning (`hole_tolerance`): releasing on any hole (`contiguous`) collapses
+   lossy availability to 2.2%. Tolerating a gap of 1, 2 or 4 datagrams gives 43.6%, 52.1%
+   and 59.0% at the same 78 ms ghost. Cost: a tolerated gap may hide a lost rotation, so the
+   held pose can lag the truth by up to that many samples (about 10 ms of motion each). A
+   burst longer than the tolerance still releases. Loss bursts that swallow a rotation and
+   its proof are not detected by this rule; they are bounded by the hold only.
+5. `normal` runs (no fault): availability 100.0% clean and 95.2 to 95.6% lossy against 99.9%
+   and 94.7% for `current`: no loss from the option.
+6. Traffic: unchanged from section 5 (422 B/s up, 400 B/s down per tracker at 100 ms).
+
+Not measured: the effect on a real board, the solver's behaviour when it starts from a held
+sample (the study starts suppression after calibration), and any battery cost.
+
+### Rollback
+
+Leave `Board::liveness` at `None` (the default; nothing sets it yet), or revert the commit
+that adds `Liveness`. The old behaviour is the same code path with the option off.
+
+### Turning it on
+
+Needs the server edit in `docs/server.md` (poll every 100 ms and set the option). Suggested
+start: `Liveness { k: 2, hole_tolerance: 2, ..Liveness::RECOMMENDED }` on a good link
+(hold 230 ms), `RECOMMENDED` where a 130 ms ghost window matters more than lossy availability.

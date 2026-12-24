@@ -18,8 +18,62 @@ const PROBE: u32 = 32;
 const PROBE_JUMP: u64 = 64;
 const REORDER: u64 = 16;
 
+/// Liveness rule: a quiet sensor is held while replies prove its board alive.
+///
+/// Firmware 0.7.4 sends no rotation while a tracker is still, so the 100 ms
+/// `STALE` expiry withdraws a still tracker. With this option, an accepted type 0,
+/// 12 or 19 datagram (a heartbeat reply, battery or signal report) holds every
+/// sensor of the board that has a rotation: it stays `live`, at its last
+/// quaternion, until `hold_us()` after the newest proof. Any new rotation, a
+/// handshake, a status change, a sequence hole bigger than `hole_tolerance`
+/// (until the next rotation) or a lapse of proofs ends the hold at once.
+/// The server must poll at about `cadence_us` (see docs/stillness.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Liveness {
+    /// Expected spacing of proofs, the server's heartbeat period.
+    pub cadence_us: u64,
+    /// Proofs a hold survives losing: hold = `k * cadence + margin`.
+    pub k: u64,
+    pub margin_us: u64,
+    /// Longest hold one proof can give, whatever `k` and `margin` say.
+    pub cap_us: u64,
+    /// Largest sequence gap (datagrams) tolerated between rotation and proof.
+    /// 0 releases on any loss; `u64::MAX` ignores holes.
+    pub hole_tolerance: u64,
+    /// Hard limit on a hold counted from the newest rotation. `None`: held for
+    /// as long as proofs keep arriving. A dead IMU on a live board is held
+    /// until its type 15 status change (about 2 s) unless this is set.
+    pub max_still_us: Option<u64>,
+}
+
+impl Liveness {
+    /// 100 ms polling, one proof of slack, release on any sequence hole.
+    /// Not wired yet: the server option lands with the poll change in docs/server.md.
+    #[allow(dead_code)]
+    pub const RECOMMENDED: Self = Self {
+        cadence_us: 100_000,
+        k: 1,
+        margin_us: 30_000,
+        cap_us: 500_000,
+        hole_tolerance: 0,
+        max_still_us: None,
+    };
+    pub fn hold_us(&self) -> u64 {
+        self.k
+            .saturating_mul(self.cadence_us)
+            .saturating_add(self.margin_us)
+            .min(self.cap_us)
+    }
+}
+
 #[derive(Default)]
 struct Sensor {
+    /// Held (shown live without new rotations) while `now < still_until`.
+    still_until: u64,
+    /// Arrival of the proof that last extended the hold.
+    proof_us: u64,
+    /// A sequence hole since the last rotation: no proof counts until the next one.
+    voided: bool,
     status: Option<u8>,
     latest: Option<(u64, Quat)>,
     pending: bool,
@@ -55,6 +109,8 @@ pub struct Board {
     signal: Option<i8>,
     pub rtt_us: Option<u64>,
     sensors: BTreeMap<u8, Sensor>,
+    /// `None` (the default): the 100 ms expiry applies to every sensor.
+    pub liveness: Option<Liveness>,
 }
 
 #[derive(Serialize, Debug)]
@@ -150,11 +206,15 @@ impl Board {
             self.battery = None;
             self.high = None;
             self.suspect = None;
-        } else if let Some(prev) = self.high
+        }
+        let holes_before = self.stats.holes;
+        if p.kind != 3
+            && let Some(prev) = self.high
             && !self.sequence_ok(p.seq, prev)
         {
             return false;
         }
+        let hole = self.stats.holes.saturating_sub(holes_before);
         self.since_hello = if p.kind == 3 {
             Some(0)
         } else {
@@ -182,7 +242,10 @@ impl Board {
             self.stats.rotations += 1;
             if let Some((last, _)) = s.latest {
                 let dt = p.us.saturating_sub(last);
-                if dt > GAP {
+                // A gap inside a proven-still hold is stillness, not a stall.
+                if dt > GAP && p.us < s.still_until {
+                    s.catching_up = false;
+                } else if dt > GAP {
                     s.recovery_start = Some(p.us);
                     s.catching_up = true;
                     self.stats.gaps += 1;
@@ -213,8 +276,39 @@ impl Board {
             }
             s.latest = Some((p.us, q));
             s.pending = true;
+            s.still_until = 0;
+            s.voided = false;
+        }
+        if let Some(l) = self.liveness {
+            self.prove_alive(&l, p, hole);
         }
         true
+    }
+    /// Apply the liveness rule to one accepted datagram.
+    fn prove_alive(&mut self, l: &Liveness, p: &Packet, hole: u64) {
+        let lost = hole > l.hole_tolerance;
+        let proof = matches!(p.kind, 0 | 12 | 19);
+        for (id, s) in &mut self.sensors {
+            if p.rotations.iter().any(|r| r.0 == *id) {
+                continue;
+            }
+            if lost {
+                s.still_until = 0;
+                s.voided = true;
+            }
+            let Some((last, _)) = s.latest else { continue };
+            if !proof || s.voided || s.status.is_some_and(|v| v != 1) {
+                continue;
+            }
+            let mut until = p.us.saturating_add(l.hold_us());
+            if let Some(max) = l.max_still_us {
+                until = until.min(last.saturating_add(max));
+            }
+            if until > s.still_until {
+                s.still_until = until;
+                s.proof_us = p.us;
+            }
+        }
     }
     pub fn snapshot(&mut self, board: u16, now: u64) -> Snapshot {
         self.fill_snapshot(board, now, Vec::new())
@@ -237,6 +331,8 @@ impl Board {
         for (&sensor, s) in &mut self.sensors {
             let age = s.latest.map(|(t, _)| now.saturating_sub(t));
             let elapsed = age.unwrap_or(u64::MAX);
+            // Proven still: past the expiry but inside the hold. Not extrapolated.
+            let held = elapsed >= STALE && now < s.still_until && now >= s.proof_us;
             // Wait for a short quiet interval after a stall so a burst can collapse.
             let status = if !online {
                 "offline"
@@ -244,7 +340,7 @@ impl Board {
                 "sensor_error"
             } else if age.is_none() {
                 "waiting"
-            } else if elapsed >= STALE {
+            } else if elapsed >= STALE && !held {
                 "stale"
             } else if s
                 .recovery_start
@@ -265,14 +361,17 @@ impl Board {
                 s.pending = false;
                 s.recovery_start = None;
             }
-            let hz = if valid && s.interval > 0. {
+            let hz = if valid && !held && s.interval > 0. {
                 1e6 / s.interval
             } else {
                 0.
             };
             // The deadline permits raw publication even during a sustained burst.
             // Suppress extrapolation until a new, separately timed sample arrives.
-            let confidence = if valid && !s.catching_up {
+            let confidence = if held && valid {
+                // Falls from 1 to 0 over the hold, measured from the newest proof.
+                (s.still_until - now) as f64 / (s.still_until - s.proof_us).max(1) as f64
+            } else if valid && !s.catching_up {
                 let grace = (s.interval * 1.5).clamp(15_000., 75_000.);
                 ((STALE - elapsed) as f64 / (STALE as f64 - grace)).min(1.)
                     / (1. + s.jitter / 10_000.)
@@ -282,7 +381,7 @@ impl Board {
             poses.push(Pose {
                 sensor,
                 status,
-                age_us: age,
+                age_us: if held { Some(now - s.proof_us) } else { age },
                 xyzw: s.latest.filter(|_| valid).map(|(_, q)| q),
                 confidence,
                 hz,
@@ -592,5 +691,122 @@ mod tests {
             let s = board.snapshot(1, us);
             assert_eq!(s.poses[0].status, if i < 6 { "recovering" } else { "live" });
         }
+    }
+
+    fn reply(us: u64, seq: u64) -> Packet {
+        Packet {
+            rotations: vec![],
+            kind: 0,
+            ..packet(us, seq)
+        }
+    }
+    fn state(b: &mut Board, us: u64) -> (&'static str, f64) {
+        let p = &b.snapshot(1, us).poses[0];
+        (p.status, p.confidence)
+    }
+    fn live_board() -> Board {
+        let mut b = Board {
+            liveness: Some(Liveness::RECOMMENDED),
+            ..Default::default()
+        };
+        b.ingest(&packet(0, 1), &Default::default());
+        b
+    }
+    #[test]
+    fn liveness_off_expires_a_quiet_sensor() {
+        let mut b = Board::default();
+        b.ingest(&packet(0, 1), &Default::default());
+        b.ingest(&reply(100_000, 2), &Default::default());
+        assert_eq!(state(&mut b, 100_000).0, "stale");
+    }
+    #[test]
+    fn liveness_holds_while_replies_arrive_then_releases() {
+        let mut b = live_board();
+        let m = Default::default();
+        for i in 1..=5u64 {
+            assert!(b.ingest(&reply(i * 100_000, i + 1), &m));
+            assert_eq!(state(&mut b, i * 100_000 + 50_000).0, "live");
+        }
+        // Hold is 130 ms from the last proof at 500 ms; the reply at 600 ms is missing.
+        assert_eq!(state(&mut b, 629_000).0, "live");
+        let (status, conf) = state(&mut b, 630_000);
+        assert_eq!((status, conf), ("stale", 0.));
+    }
+    #[test]
+    fn liveness_cap_limits_one_proof_and_total_hold() {
+        let mut b = Board {
+            liveness: Some(Liveness {
+                k: 100,
+                cap_us: 200_000,
+                max_still_us: Some(350_000),
+                ..Liveness::RECOMMENDED
+            }),
+            ..Default::default()
+        };
+        let m = Default::default();
+        b.ingest(&packet(0, 1), &m);
+        b.ingest(&reply(100_000, 2), &m);
+        assert_eq!(state(&mut b, 299_000).0, "live");
+        assert_eq!(state(&mut b, 300_000).0, "stale");
+        b.ingest(&reply(200_000, 3), &m);
+        b.ingest(&reply(300_000, 4), &m);
+        assert_eq!(state(&mut b, 349_000).0, "live");
+        assert_eq!(state(&mut b, 350_000).0, "stale");
+    }
+    #[test]
+    fn liveness_releases_on_hole_rotation_and_handshake() {
+        let m = Default::default();
+        // A hole (seq 3 missing) releases at once and voids later proofs.
+        let mut b = live_board();
+        b.ingest(&reply(100_000, 2), &m);
+        assert_eq!(state(&mut b, 150_000).0, "live");
+        b.ingest(&reply(150_000, 4), &m);
+        assert_eq!(state(&mut b, 150_000).0, "stale");
+        b.ingest(&reply(200_000, 5), &m);
+        assert_eq!(state(&mut b, 210_000).0, "stale");
+        // The next rotation clears the void; a tolerated hole does not release.
+        b.ingest(&packet(300_000, 6), &m);
+        b.ingest(&reply(400_000, 7), &m);
+        assert_eq!(state(&mut b, 410_000).0, "live");
+        b.liveness = Some(Liveness {
+            hole_tolerance: 1,
+            ..Liveness::RECOMMENDED
+        });
+        b.ingest(&reply(450_000, 9), &m);
+        assert_eq!(state(&mut b, 460_000).0, "live");
+        b.ingest(&reply(500_000, 12), &m);
+        assert_eq!(state(&mut b, 510_000).0, "stale");
+        // A rotation ends the hold: the next gap is judged afresh.
+        let mut b = live_board();
+        b.ingest(&reply(100_000, 2), &m);
+        b.ingest(&packet(150_000, 3), &m);
+        assert_eq!(state(&mut b, 260_000).0, "stale");
+        // A handshake clears every sensor.
+        let mut b = live_board();
+        b.ingest(&reply(100_000, 2), &m);
+        b.ingest(
+            &Packet {
+                kind: 3,
+                rotations: vec![],
+                ..packet(150_000, 0)
+            },
+            &m,
+        );
+        assert!(b.snapshot(1, 160_000).poses.is_empty());
+    }
+    #[test]
+    fn liveness_ignores_failed_sensors_and_never_extrapolates() {
+        let mut b = live_board();
+        let m = Default::default();
+        b.ingest(&reply(100_000, 2), &m);
+        let s = b.snapshot(1, 150_000);
+        assert_eq!((s.poses[0].hz, s.poses[0].age_us), (0., Some(50_000)));
+        assert!(s.poses[0].xyzw.is_some() && s.poses[0].confidence > 0.);
+        let m = Metadata {
+            sensors: vec![(0, 3)],
+            ..Default::default()
+        };
+        b.ingest(&reply(200_000, 3), &m);
+        assert_eq!(state(&mut b, 210_000).0, "sensor_error");
     }
 }

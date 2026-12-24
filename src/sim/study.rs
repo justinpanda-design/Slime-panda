@@ -151,6 +151,7 @@ struct Config {
     hold: u64,
     /// Server heartbeats polled at `period_ms` (mode `Liveness`/`Contiguous`).
     polled: bool,
+    max_still_us: Option<u64>,
 }
 
 fn configs() -> Vec<Config> {
@@ -160,6 +161,7 @@ fn configs() -> Vec<Config> {
         period_ms: 0,
         hold: 1,
         polled: false,
+        max_still_us: None,
     }];
     let c = |name: String, mode, period_ms, hold, polled| Config {
         name,
@@ -167,6 +169,7 @@ fn configs() -> Vec<Config> {
         period_ms,
         hold,
         polled,
+        max_still_us: None,
     };
     for ms in [50, 100, 250, 500] {
         v.push(c(
@@ -207,6 +210,40 @@ fn configs() -> Vec<Config> {
     for ms in [100, 250] {
         v.push(c(format!("quiet-{ms}-hold2"), Mode::Quiet, ms, 2, false));
     }
+    // Production-path variants: burst-aware hole tolerance, slack of two proofs,
+    // and a hard 500 ms limit past the last rotation.
+    for n in [1, 2, 4] {
+        v.push(c(
+            format!("tolerant{n}-poll-100"),
+            Mode::Tolerant(n),
+            100,
+            1,
+            true,
+        ));
+    }
+    v.push(c(
+        "tolerant2-hold2-poll-100".into(),
+        Mode::Tolerant(2),
+        100,
+        2,
+        true,
+    ));
+    v.push(c(
+        "liveness-hold2-poll-100".into(),
+        Mode::Liveness,
+        100,
+        2,
+        true,
+    ));
+    let mut capped = c(
+        "liveness-poll-100-max500".into(),
+        Mode::Liveness,
+        100,
+        1,
+        true,
+    );
+    capped.max_still_us = Some(500_000);
+    v.push(capped);
     v
 }
 
@@ -223,6 +260,8 @@ fn study_for(cfg: &Config, window: Option<(u64, u64)>, outage: Option<Outage>) -
             mode: cfg.mode,
             period_us: cfg.period_ms * 1000,
             hold_periods: cfg.hold,
+            cap_us: 500_000,
+            max_still_us: cfg.max_still_us,
         },
         outage,
         window,
