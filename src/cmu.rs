@@ -122,6 +122,57 @@ fn parse(text: &str) -> Result<Scores> {
 }
 
 fn parse_with_phase(text: &str, gap_phase_ms: u64) -> Result<Scores> {
+    let mut result = Scores::default();
+    let mut replay = replay::Trial::new()?;
+    replay.gap_phase_ms = gap_phase_ms;
+    let frames = walk(text, |n, sample, expected| {
+        for (side, expected) in expected.into_iter().enumerate() {
+            let (thigh, shin) = (sample[2 + side], sample[4 + side]);
+            result.ideal.add(side, thigh, shin, expected);
+            result.shin_yaw_5deg.add(
+                side,
+                thigh,
+                Q::from_rotation_y(5_f64.to_radians()) * shin,
+                expected,
+            );
+            result.shin_pitch_5deg.add(
+                side,
+                thigh,
+                shin * Q::from_rotation_x(5_f64.to_radians()),
+                expected,
+            );
+        }
+        replay.push(n, *sample, &mut result.six_board)
+    })?;
+    result.frames = frames - 1;
+    result.six_board.finish();
+    result.ideal.finish(2 * result.frames);
+    result.shin_yaw_5deg.finish(2 * result.frames);
+    result.shin_pitch_5deg.finish(2 * result.frames);
+    Ok(result)
+}
+
+/// Read a local converted clip into per-frame `[hip, chest, left thigh, right
+/// thigh, left shin, right shin]` orientations at 120 Hz (T-pose skipped).
+pub(crate) fn load(path: &Path) -> Result<Vec<[Q; 6]>> {
+    let mut text = String::new();
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    std::fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)?;
+    ensure!(text.len() as u64 <= LIMIT, "BVH exceeds 32 MiB");
+    let mut out = Vec::new();
+    walk(&text, |_, sample, _| {
+        out.push(*sample);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Validate the supported hierarchy and call `visit(scored index, segment
+/// orientations, hip-relative knee-to-ankle reference per side)` per frame.
+/// Returns the frame count including the converter's T-pose.
+fn walk(text: &str, mut visit: impl FnMut(usize, &[Q; 6], [V; 2]) -> Result<()>) -> Result<usize> {
     let (header, data) = text.split_once("MOTION").context("missing MOTION")?;
     ensure!(header.len() < 65536, "oversized hierarchy");
     let mut tokens = header.split_whitespace();
@@ -198,13 +249,7 @@ fn parse_with_phase(text: &str, gap_phase_ms: u64) -> Result<Scores> {
         (period - 1. / 120.).abs() < 0.00001,
         "expected 120 Hz CMU conversion"
     );
-    let mut result = Scores {
-        frames: frames - 1,
-        ..Default::default()
-    };
     let mut row = [0_f64; 96];
-    let mut replay = replay::Trial::new()?;
-    replay.gap_phase_ms = gap_phase_ms;
     for n in 0..frames {
         let mut values = lines
             .next()
@@ -230,6 +275,7 @@ fn parse_with_phase(text: &str, gap_phase_ms: u64) -> Result<Scores> {
         let basis = Q::from_rotation_y(std::f64::consts::PI);
         let root = basis * rotation(0) * basis.conjugate();
         let mut sample = [root; 6];
+        let mut reference = [V::ZERO; 2];
         for (side, i) in [1, 6].into_iter().enumerate() {
             let upper = basis * rotation(0) * rotation(i) * rotation(i + 1);
             let lower = upper * rotation(i + 2);
@@ -249,28 +295,12 @@ fn parse_with_phase(text: &str, gap_phase_ms: u64) -> Result<Scores> {
             let shin = lower * Q::from_rotation_arc(V::NEG_Y, b) * basis.conjugate();
             sample[2 + side] = thigh;
             sample[4 + side] = shin;
-            result.ideal.add(side, thigh, shin, expected);
-            result.shin_yaw_5deg.add(
-                side,
-                thigh,
-                Q::from_rotation_y(5_f64.to_radians()) * shin,
-                expected,
-            );
-            result.shin_pitch_5deg.add(
-                side,
-                thigh,
-                shin * Q::from_rotation_x(5_f64.to_radians()),
-                expected,
-            );
+            reference[side] = expected;
         }
-        replay.push(n - 1, sample, &mut result.six_board)?;
+        visit(n - 1, &sample, reference)?;
     }
-    result.six_board.finish();
     ensure!(lines.next().is_none(), "extra frames");
-    result.ideal.finish(2 * result.frames);
-    result.shin_yaw_5deg.finish(2 * result.frames);
-    result.shin_pitch_5deg.finish(2 * result.frames);
-    Ok(result)
+    Ok(frames)
 }
 
 #[test]
@@ -379,8 +409,8 @@ fn verify_replay(id: &str, report: &Scores) {
     }
 }
 
-#[cfg(test)]
-const HOLDOUT: [&str; 10] = [
+/// Subjects first scored after parameters were chosen; never tune on them.
+pub(crate) const HOLDOUT: [&str; 10] = [
     "06_08", "09_12", "82_01", "85_02", "90_01", "91_01", "104_01", "115_01", "118_01", "125_01",
 ];
 
