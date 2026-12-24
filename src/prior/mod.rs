@@ -44,6 +44,44 @@ impl Kind {
     }
 }
 
+/// Stillness gate for the learned fills: blend weight `w` in 0..=1 between the
+/// last live rotation (0) and the prediction (1). `Off` is the ungated fill (w = 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    Off,
+    /// Other trackers' displacement since the loss, or the lost board's last angular rate.
+    Motion,
+    /// Size of the predicted change from the last value.
+    Change,
+    /// Motion gate times kNN nearest-neighbour distance confidence.
+    Conf,
+}
+
+impl Gate {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::Motion => "+motion",
+            Self::Change => "+change",
+            Self::Conf => "+conf",
+        }
+    }
+}
+
+/// Smooth 0 below `lo`, 1 above `hi`.
+fn ramp(x: f64, lo: f64, hi: f64) -> f64 {
+    let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// Gate thresholds in radians, chosen on the development split only.
+const MOTION: (f64, f64) = (0.05, 0.20);
+const CHANGE: (f64, f64) = (0.10, 0.35);
+/// RMS distance (rad per descriptor value) to the nearest database pose.
+const CONF: (f64, f64) = (0.10, 0.30);
+/// Rate window for the lost board's last angular rate.
+const RATE_WIN_US: u64 = 100_000;
+
 pub(crate) fn rotvec(q: Q) -> V {
     let q = if q.w < 0. { -q } else { q };
     q.normalize().to_scaled_axis()
@@ -165,6 +203,10 @@ impl Model {
     /// Inverse-distance mean of the `k` nearest database poses, comparing the
     /// four other slots now and the lost slot against its last value.
     pub fn knn(&self, b: usize, xt: &X, x0: &X) -> V {
+        self.knn_d(b, xt, x0).0
+    }
+    /// As `knn`, with the nearest neighbour's squared distance.
+    pub fn knn_d(&self, b: usize, xt: &X, x0: &X) -> (V, f64) {
         let sb = b - 1;
         let mut q = [0.; 15];
         for (i, v) in q.iter_mut().enumerate() {
@@ -195,7 +237,7 @@ impl Model {
             sum += wt * V::new(e[0].into(), e[1].into(), e[2].into()) / Q_SCALE;
             wsum += wt;
         }
-        sum / wsum
+        (sum / wsum, best.first().map_or(f64::MAX, |e| e.0))
     }
 }
 
@@ -203,6 +245,9 @@ impl Model {
 /// and `after` with the solver's status after it.
 pub(crate) struct Fill<'a> {
     kind: Kind,
+    gate: Gate,
+    rate: [f64; 6],
+    rate_ref: [Option<(u64, V)>; 6],
     model: Option<&'a Model>,
     q0: Option<[Q; 6]>,
     raw: [Option<Q>; 6],
@@ -218,6 +263,9 @@ impl<'a> Fill<'a> {
         assert!(matches!(kind, Kind::Off | Kind::Hold) || model.is_some());
         Self {
             kind,
+            gate: Gate::Off,
+            rate: [0.; 6],
+            rate_ref: [None; 6],
             model,
             q0: None,
             raw: [None; 6],
@@ -227,6 +275,10 @@ impl<'a> Fill<'a> {
             filled_ticks: 0,
             predict_ns: 0,
         }
+    }
+    pub fn gated(mut self, gate: Gate) -> Self {
+        self.gate = gate;
+        self
     }
     fn live(s: &mut Snapshot) -> Option<(&mut crate::tracking::Pose, Q)> {
         let p = s.poses.iter_mut().find(|p| p.sensor == 0)?;
@@ -256,6 +308,15 @@ impl<'a> Fill<'a> {
             }
             for b in 2..6 {
                 if live[b] {
+                    let v = V::from_slice(&self.x[3 * (b - 1)..3 * b]);
+                    match self.rate_ref[b] {
+                        Some((t, r)) if us - t >= RATE_WIN_US => {
+                            self.rate[b] = (v - r).length() / ((us - t) as f64 * 1e-6);
+                            self.rate_ref[b] = Some((us, v));
+                        }
+                        None => self.rate_ref[b] = Some((us, v)),
+                        _ => {}
+                    }
                     self.anchor[b] = Some((us, self.x));
                 }
             }
@@ -281,14 +342,23 @@ impl<'a> Fill<'a> {
                 (Kind::Ridge | Kind::Knn, Some(m), Some(h)) => {
                     let start = std::time::Instant::now();
                     let tau = (us - t0) as f64 * 1e-6;
-                    let v = if self.kind == Kind::Ridge {
-                        m.ridge(b, &self.x, &x0, tau)
+                    let (mut v, dist) = if self.kind == Kind::Ridge {
+                        (m.ridge(b, &self.x, &x0, tau), f64::NAN)
                     } else {
-                        m.knn(b, &self.x, &x0)
+                        m.knn_d(b, &self.x, &x0)
                     };
+                    let pred = (h * Q::from_scaled_axis(v) * q0[b]).normalize();
+                    let w = self.weight(b, v, dist, tau, &x0);
                     self.predict_ns += start.elapsed().as_nanos();
+                    if w < 1. {
+                        v = V::from_slice(&x0[3 * (b - 1)..3 * b]).lerp(v, w);
+                    }
                     self.x[3 * (b - 1)..3 * b].copy_from_slice(&v.to_array());
-                    (h * Q::from_scaled_axis(v) * q0[b]).normalize()
+                    if w >= 1. {
+                        pred
+                    } else {
+                        last.slerp(pred, w).normalize()
+                    }
                 }
                 _ => last,
             };
@@ -297,6 +367,25 @@ impl<'a> Fill<'a> {
             p.confidence = 1.;
             p.status = "live";
             self.filled_ticks += 1;
+        }
+    }
+    /// Blend weight of the prediction for lost board `b` (see `Gate`).
+    fn weight(&self, b: usize, v: V, dist: f64, tau: f64, x0: &X) -> f64 {
+        let sb = b - 1;
+        let at = |x: &X, s: usize| V::from_slice(&x[3 * s..3 * s + 3]);
+        let motion = || {
+            let others = (0..5)
+                .filter(|&s| s != sb)
+                .map(|s| (at(&self.x, s) - at(x0, s)).length())
+                .fold(0., f64::max);
+            ramp(others.max(0.5 * self.rate[b] * tau), MOTION.0, MOTION.1)
+        };
+        match self.gate {
+            Gate::Off => 1.,
+            Gate::Motion => motion(),
+            Gate::Change => ramp((v - at(x0, sb)).length(), CHANGE.0, CHANGE.1),
+            Gate::Conf if dist.is_nan() => motion(),
+            Gate::Conf => motion() * (1. - ramp((dist / 15.).sqrt(), CONF.0, CONF.1)),
         }
     }
     /// The solver's neutral pose is the raw reading when it first tracks.
@@ -313,6 +402,27 @@ mod tests {
 
     fn sample() -> X {
         std::array::from_fn(|i| 0.1 * i as f64 - 0.7)
+    }
+
+    #[test]
+    fn gates_fall_back_to_hold_when_still_and_blend_smoothly() {
+        let f = Fill::new(Kind::Hold, None).gated(Gate::Motion);
+        let x0 = [0.; 15];
+        assert_eq!(f.weight(3, V::ZERO, f64::NAN, 0.5, &x0), 0.);
+        assert_eq!(ramp(0.0, 0.1, 0.3), 0.);
+        assert_eq!(ramp(0.5, 0.1, 0.3), 1.);
+        let w: Vec<f64> = (0..=20)
+            .map(|i| ramp(0.01 * i as f64, 0.05, 0.15))
+            .collect();
+        assert!(w.windows(2).all(|p| p[1] >= p[0] && p[1] - p[0] < 0.2));
+        let mut moved = Fill::new(Kind::Hold, None).gated(Gate::Motion);
+        moved.x[0] = 0.3; // chest moved well past the upper threshold
+        assert_eq!(moved.weight(3, V::ZERO, f64::NAN, 0.5, &x0), 1.);
+        let change = Fill::new(Kind::Hold, None).gated(Gate::Change);
+        assert_eq!(
+            change.weight(3, V::new(0.01, 0., 0.), f64::NAN, 0.5, &x0),
+            0.
+        );
     }
 
     #[test]

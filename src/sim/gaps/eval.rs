@@ -4,7 +4,7 @@
 use super::{DUR_MS, Gaps, Probe};
 use crate::{
     cmu,
-    prior::{Fill, Kind, Model},
+    prior::{Fill, Gate, Kind, Model},
     sim::{
         clip::Clip,
         profile::Profile,
@@ -17,7 +17,23 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::{fmt::Write, path::Path};
 
-const KINDS: [Kind; 4] = [Kind::Off, Kind::Hold, Kind::Ridge, Kind::Knn];
+type Variant = (Kind, Gate);
+/// Index 1 must be hold: the per-clip comparison is against it.
+const VARIANTS: [Variant; 9] = [
+    (Kind::Off, Gate::Off),
+    (Kind::Hold, Gate::Off),
+    (Kind::Ridge, Gate::Off),
+    (Kind::Knn, Gate::Off),
+    (Kind::Ridge, Gate::Motion),
+    (Kind::Ridge, Gate::Change),
+    (Kind::Knn, Gate::Motion),
+    (Kind::Knn, Gate::Change),
+    (Kind::Knn, Gate::Conf),
+];
+
+fn vname(v: &Variant) -> String {
+    format!("{}{}", v.0.name(), v.1.name())
+}
 const PROFILES: [Profile; 3] = [Profile::Clean, Profile::Noisy, Profile::Combined];
 
 #[derive(Default)]
@@ -114,8 +130,8 @@ fn gap_study() -> Result<()> {
     let mut all: Vec<One> = Vec::new();
     for (name, clip) in &clips {
         for (pi, &profile) in PROFILES.iter().enumerate() {
-            for (ki, &kind) in KINDS.iter().enumerate() {
-                let mut probe = Probe::new(Fill::new(kind, Some(model)));
+            for (ki, &(kind, gate)) in VARIANTS.iter().enumerate() {
+                let mut probe = Probe::new(Fill::new(kind, Some(model)).gated(gate));
                 let run = run_probed(
                     name,
                     clip,
@@ -147,7 +163,7 @@ fn gap_study() -> Result<()> {
                 "| Fill | Gap ticks scored | Gap ankle RMS / p95 / max | Gap knee RMS / p95 / max | Recovery ankle RMS / p95 / max | Recovery knee RMS / p95 / max | Whole-clip ankle RMS / p95 / max | ns per filled tick |"
             )?;
             writeln!(md, "|---|---:|---|---|---|---|---|---:|")?;
-            for (ki, kind) in KINDS.iter().enumerate() {
+            for (ki, kind) in VARIANTS.iter().enumerate() {
                 let mut a = Agg::default();
                 let mut clips_n = 0;
                 for o in all
@@ -165,7 +181,7 @@ fn gap_study() -> Result<()> {
                 writeln!(
                     md,
                     "| {} | {}/{} | {} | {} | {} | {} | {} | {:.0} |",
-                    kind.name(),
+                    vname(kind),
                     a.ready[0],
                     a.ticks[0],
                     fmt(a.gap[0].stats()),
@@ -175,7 +191,7 @@ fn gap_study() -> Result<()> {
                     fmt(a.all[0].stats()),
                     ns
                 )?;
-                js.push(json!({"profile": profile.name(), "split": split, "fill": kind.name(), "clips": clips_n,
+                js.push(json!({"profile": profile.name(), "split": split, "fill": vname(kind), "clips": clips_n,
                     "gap_ticks": a.ticks[0], "gap_ready": a.ready[0], "rec_ticks": a.ticks[1], "rec_ready": a.ready[1],
                     "gap_ankle": a.gap[0].stats(), "gap_knee": a.gap[1].stats(),
                     "rec_ankle": a.rec[0].stats(), "rec_knee": a.rec[1].stats(),
@@ -185,62 +201,68 @@ fn gap_study() -> Result<()> {
     }
     // Per-clip comparison against hold, over the identical gap and recovery ticks.
     let mut regress = String::new();
-    for (pi, profile) in PROFILES.iter().enumerate() {
-        for (ki, kind) in KINDS.iter().enumerate().skip(2) {
-            let (mut better, mut worse, mut tail) = (0, 0, 0);
-            for (name, _) in &clips {
-                let pick = |k: usize| {
-                    all.iter()
-                        .find(|o| o.profile == pi && o.kind == k && &o.clip == name)
-                        .unwrap()
-                };
-                let stat = |o: &One| {
-                    let mut acc = Acc::default();
-                    let mut ready = 0;
-                    for pair in &o.probe.sinks {
-                        for s in pair {
-                            acc.merge(&s.ankle);
-                            ready += s.ready;
-                        }
-                    }
-                    (acc.stats(), ready)
-                };
-                let ((v, vr), (h, hr)) = (stat(pick(ki)), stat(pick(1)));
-                ensure!(vr == hr, "{name}: fills must score the same ticks");
-                let (Some(v), Some(h)) = (v, h) else { continue };
-                if v.rms < h.rms - 0.05 {
-                    better += 1;
-                } else if v.rms > h.rms + 0.05 {
-                    worse += 1;
-                    writeln!(
-                        regress,
-                        "- {} {} {name}: gap+recovery ankle RMS {:.1} vs hold {:.1}, max {:.0} vs {:.0}",
-                        profile.name(),
-                        kind.name(),
-                        v.rms,
-                        h.rms,
-                        v.max,
-                        h.max
-                    )?;
-                }
-                if v.max > h.max + 20. {
-                    tail += 1;
-                    writeln!(
-                        regress,
-                        "- TAIL {} {} {name}: max {:.0} vs hold {:.0}",
-                        profile.name(),
-                        kind.name(),
-                        v.max,
-                        h.max
-                    )?;
-                }
+    let stat = |o: &One| {
+        let mut acc = Acc::default();
+        let mut ready = 0;
+        for pair in &o.probe.sinks {
+            for s in pair {
+                acc.merge(&s.ankle);
+                ready += s.ready;
             }
-            writeln!(
-                md,
-                "\nPer clip, {} {} against hold: better {better}, worse {worse}, max worse by over 20 mm {tail} (of 49).",
-                profile.name(),
-                kind.name()
-            )?;
+        }
+        (acc.stats(), ready)
+    };
+    for (pi, profile) in PROFILES.iter().enumerate() {
+        for held in [false, true] {
+            let split = if held { "held_out" } else { "development" };
+            for (ki, var) in VARIANTS.iter().enumerate().skip(2) {
+                let (mut better, mut worse, mut tail, mut tail5, mut n) = (0, 0, 0, 0, 0);
+                let mut worst = (f64::MIN, "");
+                for (name, _) in clips
+                    .iter()
+                    .filter(|c| cmu::HOLDOUT.contains(&c.0.as_str()) == held)
+                {
+                    let pick = |k: usize| {
+                        all.iter()
+                            .find(|o| o.profile == pi && o.kind == k && &o.clip == name)
+                            .unwrap()
+                    };
+                    let ((v, vr), (h, hr)) = (stat(pick(ki)), stat(pick(1)));
+                    ensure!(vr == hr, "{name}: fills must score the same ticks");
+                    let (Some(v), Some(h)) = (v, h) else { continue };
+                    n += 1;
+                    if v.max - h.max > worst.0 {
+                        worst = (v.max - h.max, name);
+                    }
+                    if v.rms < h.rms - 0.05 {
+                        better += 1;
+                    } else if v.rms > h.rms + 0.05 {
+                        worse += 1;
+                    }
+                    if v.max > h.max + 5. {
+                        tail5 += 1;
+                        writeln!(
+                            regress,
+                            "- TAIL5 {} {split} {} {name}: max {:.0} vs hold {:.0}",
+                            profile.name(),
+                            vname(var),
+                            v.max,
+                            h.max
+                        )?;
+                    }
+                    if v.max > h.max + 20. {
+                        tail += 1;
+                    }
+                }
+                writeln!(
+                    md,
+                    "\nPer clip, {} {split} {} against hold: better {better}, worse {worse}, max worse by over 5 mm {tail5}, over 20 mm {tail} (of {n}); worst max regression {:.0} mm on {}.",
+                    profile.name(),
+                    vname(var),
+                    worst.0,
+                    worst.1
+                )?;
+            }
         }
     }
     // Stratified by how far the lost board's true orientation turned during the gap.
@@ -248,14 +270,19 @@ fn gap_study() -> Result<()> {
         md,
         "\n### Gap ankle RMS (mm) by hidden rotation of the lost board (all profiles, both splits)\n"
     )?;
+    write!(md, "| Hidden rotation | Gaps | native scored |")?;
+    for v in &VARIANTS[1..] {
+        write!(md, " {} |", vname(v))?;
+    }
     writeln!(
         md,
-        "| Hidden rotation | Gaps | native scored | hold | ridge | knn |\n|---|---:|---:|---:|---:|---:|"
+        "\n|---|---:|---:{}",
+        "|---:".repeat(VARIANTS.len() - 1) + "|"
     )?;
     for (lo, hi) in [(0., 10.), (10., 30.), (30., 360.)] {
         let mut cells = Vec::new();
         let mut n = 0;
-        for ki in 0..4 {
+        for ki in 0..VARIANTS.len() {
             let mut acc = Acc::default();
             let mut ready = 0;
             n = 0;
@@ -282,8 +309,8 @@ fn gap_study() -> Result<()> {
         }
         writeln!(
             md,
-            "| {lo:.0} to {hi:.0} deg | {n} | {} | {} | {} | {} |",
-            cells[0], cells[1], cells[2], cells[3]
+            "| {lo:.0} to {hi:.0} deg | {n} | {} |",
+            cells.join(" | ")
         )?;
     }
     writeln!(md, "\nGap durations: {DUR_MS:?} ms.\n\n{regress}")?;

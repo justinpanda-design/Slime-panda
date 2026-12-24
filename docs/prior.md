@@ -15,8 +15,7 @@ ridge has a worse gap-and-recovery maximum by over 20 mm on 9 of 49 clips (clean
 3 (noisy) and 4 (combined); kNN on 12, 9 and 5. Where the lost board is
 nearly still, hold-last is already almost exact and the learned fills add error
 (for example 75_05, clean: hold max 8 mm, kNN 65 mm, ridge 44 mm). Both
-held-out clips 115_01 and 118_01 regress on the clean profile. A gate that falls back to hold-last
-when the other tracker motion is small is the obvious next step; it was not built.
+held-out clips 115_01 and 118_01 regress on the clean profile. A stillness gate was then built (section "Stillness gate"); its results are pending.
 
 Absolute errors are large. A 400 to 1000 ms gap with a fill is still 70 to 150 mm
 ankle RMS. The fill buys availability with a poor estimate, not tracking.
@@ -166,3 +165,32 @@ the same ticks. The shipping behaviour is "withdraw the frame", which has no err
 compare, so the practical bar is: availability gain worth the error, and no clip worse
 than hold-last by a margin. That is not met (above). To retry: add the stillness gate,
 re-run `gap_study`, and require zero worse-tail clips on development and held-out.
+
+## Stillness gate (implemented, NOT yet evaluated)
+
+Status: code and study harness are in place; **no gated numbers exist yet.** The
+`gap_study` test executable was blocked by Windows Smart App Control (os error 4551,
+"An Application Control policy has blocked this file") on the machine that built this
+change, and was not bypassed. No gate is proposed as a sim default until the study runs
+(GitHub CI or a machine without the block) and the rule below passes.
+
+A gate sets a weight `w` in 0..1 per lost board and tick. The fill is
+`slerp(hold, prediction, w)` on the board rotation, so `w = 0` is exactly hold-last and
+the output is continuous in `w`. All ramps are smoothstep, so there is no switch. Three
+designs (`src/prior/mod.rs`, `Gate`), each on ridge and kNN (kNN only for the third):
+
+| Gate | `w` | Thresholds (rad) |
+|---|---|---|
+| `+motion` | ramp of max(largest displacement of the other four slots since the loss, 0.5 x lost board's last angular rate x gap time). The rate is the rotation-vector change over the last completed 100 ms before the loss. | 0.05 to 0.20 |
+| `+change` | ramp of the size of the predicted change from the last value | 0.10 to 0.35 |
+| `+conf` (kNN) | `+motion` x (1 - ramp of sqrt(nearest squared distance / 15)) | 0.10 to 0.30 |
+
+Thresholds are first guesses, not tuned; if tuned they must be tuned on the development
+split only. `gap_study` now runs nine variants (native, hold, ridge, kNN and the five gated
+ones), prints per-clip counts of max regressions above 5 mm and 20 mm against hold per
+profile and split with the worst clip, and lists every clip over 5 mm as `TAIL5` in
+`target/prior/results.md`. Run: `.\dev.cmd test --release --offline --locked gap_study -- --ignored --nocapture`.
+
+Sim default rule (production solver default unchanged either way): a gated fill becomes
+the sim's default fill only if, on held-out and on all three profiles, no clip's max
+over gap and recovery exceeds hold's by more than 5 mm, and gap ankle RMS beats hold.
