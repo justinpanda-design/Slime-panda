@@ -1,0 +1,15 @@
+    Finished `release` profile [optimized] target(s) in 0.07s
+     Running unittests src\main.rs (target\release\build\slime-panda/68cb347294ce8194\out\SlimePanda-68cb347294ce8194.exe)
+
+running 1 test
+Error: target/cmu-train\01_01.bvh: The system cannot find the file specified. (os error 2)
+test sim::gaps::eval::gap_study ... FAILED
+
+failures:
+
+failures:
+    sim::gaps::eval::gap_study
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 218 filtered out; finished in 0.27s
+
+error: test failed, to rerun pass `--bin SlimePanda`

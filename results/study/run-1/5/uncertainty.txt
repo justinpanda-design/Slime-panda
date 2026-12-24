@@ -1,0 +1,138 @@
+    Finished `release` profile [optimized] target(s) in 0.07s
+     Running unittests src\main.rs (target\release\build\slime-panda/68cb347294ce8194\out\SlimePanda-68cb347294ce8194.exe)
+
+running 6 tests
+test bridge::soak::network::uncertainty::epoch_change_clears_rate ... ok
+test bridge::soak::network::uncertainty::hard_expiry_is_never_extended ... ok
+test bridge::soak::network::uncertainty::uncertainty_is_repeatable_and_seeded ... ok
+test bridge::soak::network::uncertainty::stationary_and_disconnected_trackers_give_identical_inputs_and_outputs ... ok
+test bridge::soak::network::uncertainty::no_policy_gains_availability_over_no_change ... ok
+seed 20261223, 200 trials per scenario; matched error in mm at 0.44 m lever
+scenario | policy | avail % | lost vs no-change pp | matched n | mean | p95 | max | own max
+stationary_silent | no-change | 48.12 | 0.00 | 4013 | 0.55 | 1.46 | 2.53 | 2.53
+stationary_silent | decay | 48.12 | 0.00 | 4013 | 0.50 | 1.32 | 2.51 | 2.51
+stationary_silent | bounded-hold | 28.12 | 20.00 | 4013 | 0.41 | 1.03 | 1.45 | 1.45
+stationary_silent | abstain | 20.07 | 28.05 | 4013 | 0.55 | 1.46 | 2.53 | 2.53
+  ticks 20000 matched ticks 4013 violations 0
+disconnected_silent | no-change | 48.12 | 0.00 | 4013 | 14.81 | 35.69 | 52.01 | 117.44
+disconnected_silent | decay | 48.12 | 0.00 | 4013 | 14.82 | 35.68 | 52.04 | 117.44
+disconnected_silent | bounded-hold | 28.12 | 20.00 | 4013 | 14.83 | 35.68 | 52.03 | 69.01
+disconnected_silent | abstain | 20.07 | 28.05 | 4013 | 14.81 | 35.69 | 52.01 | 52.01
+  ticks 20000 matched ticks 4013 violations 0
+hidden_reversal | no-change | 48.12 | 0.00 | 1432 | 6.89 | 23.59 | 38.45 | 113.05
+hidden_reversal | decay | 48.12 | 0.00 | 1432 | 6.85 | 23.53 | 37.60 | 112.67
+hidden_reversal | bounded-hold | 28.12 | 20.00 | 1432 | 5.93 | 16.54 | 31.27 | 78.12
+hidden_reversal | abstain | 7.16 | 40.96 | 1432 | 6.89 | 23.59 | 38.45 | 38.45
+  ticks 20000 matched ticks 1432 violations 0
+slide | no-change | 48.12 | 0.00 | 3647 | 1.14 | 2.90 | 4.60 | 12.56
+slide | decay | 48.12 | 0.00 | 3647 | 1.24 | 3.16 | 4.99 | 12.60
+slide | bounded-hold | 28.12 | 20.00 | 3647 | 1.35 | 3.22 | 4.90 | 7.06
+slide | abstain | 18.23 | 29.88 | 3647 | 1.14 | 2.90 | 4.60 | 4.60
+  ticks 20000 matched ticks 3647 violations 0
+seated_quiet | no-change | 67.61 | 0.00 | 32066 | 0.21 | 0.44 | 0.66 | 0.97
+seated_quiet | decay | 67.61 | 0.00 | 32066 | 0.21 | 0.44 | 0.66 | 0.97
+seated_quiet | bounded-hold | 41.71 | 25.91 | 32066 | 0.21 | 0.44 | 0.66 | 0.74
+seated_quiet | abstain | 32.07 | 35.55 | 32066 | 0.21 | 0.44 | 0.66 | 0.66
+  ticks 100000 matched ticks 32066 violations 0
+pivot | no-change | 48.12 | 0.00 | 1133 | 4.77 | 11.90 | 21.52 | 171.04
+pivot | decay | 48.12 | 0.00 | 1133 | 4.79 | 11.90 | 21.52 | 171.57
+pivot | bounded-hold | 28.12 | 20.00 | 1133 | 7.00 | 18.27 | 23.45 | 94.74
+pivot | abstain | 5.67 | 42.45 | 1133 | 4.77 | 11.90 | 21.52 | 21.52
+  ticks 20000 matched ticks 1133 violations 0
+turn | no-change | 48.12 | 0.00 | 1956 | 3.73 | 10.42 | 18.58 | 26.19
+turn | decay | 48.12 | 0.00 | 1956 | 3.75 | 10.53 | 18.34 | 26.47
+turn | bounded-hold | 28.12 | 20.00 | 1956 | 3.75 | 10.35 | 16.35 | 21.06
+turn | abstain | 9.78 | 38.34 | 1956 | 3.73 | 10.42 | 18.58 | 18.58
+  ticks 20000 matched ticks 1956 violations 0
+state_change | no-change | 80.07 | 0.00 | 18409 | 21.91 | 227.83 | 229.94 | 229.94
+state_change | decay | 80.07 | 0.00 | 18409 | 21.90 | 227.81 | 229.92 | 229.92
+state_change | bounded-hold | 66.73 | 13.33 | 18409 | 21.87 | 227.78 | 229.01 | 229.01
+state_change | abstain | 61.36 | 18.70 | 18409 | 21.91 | 227.83 | 229.94 | 229.94
+  ticks 30000 matched ticks 18409 violations 0
+stationary_hb50 | no-change | 100.00 | 0.00 | 91122 | 0.24 | 0.49 | 0.68 | 0.68
+stationary_hb50 | decay | 100.00 | 0.00 | 91122 | 0.23 | 0.47 | 0.68 | 0.68
+stationary_hb50 | bounded-hold | 100.00 | 0.00 | 91122 | 0.22 | 0.44 | 0.53 | 0.53
+stationary_hb50 | abstain | 91.12 | 8.88 | 91122 | 0.24 | 0.49 | 0.68 | 0.68
+  ticks 100000 matched ticks 91122 violations 0
+stationary_hb150 | no-change | 65.34 | 0.00 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+stationary_hb150 | decay | 65.34 | 0.00 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+stationary_hb150 | bounded-hold | 41.31 | 24.02 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+stationary_hb150 | abstain | 32.20 | 33.14 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+  ticks 100000 matched ticks 32200 violations 0
+seed 20261223: decay dominates no-change in every scenario: false
+seed 20261223: bounded-hold dominates no-change in every scenario: false
+seed 20261223: abstain dominates no-change in every scenario: false
+seed 42, 200 trials per scenario; matched error in mm at 0.44 m lever
+scenario | policy | avail % | lost vs no-change pp | matched n | mean | p95 | max | own max
+stationary_silent | no-change | 47.91 | 0.00 | 3957 | 0.57 | 1.29 | 2.13 | 2.13
+stationary_silent | decay | 47.91 | 0.00 | 3957 | 0.52 | 1.19 | 2.12 | 2.12
+stationary_silent | bounded-hold | 27.91 | 20.00 | 3957 | 0.43 | 0.90 | 1.26 | 1.26
+stationary_silent | abstain | 19.79 | 28.12 | 3957 | 0.57 | 1.29 | 2.13 | 2.13
+  ticks 20000 matched ticks 3957 violations 0
+disconnected_silent | no-change | 47.91 | 0.00 | 3957 | 15.49 | 36.91 | 53.44 | 121.31
+disconnected_silent | decay | 47.91 | 0.00 | 3957 | 15.48 | 36.92 | 53.22 | 121.29
+disconnected_silent | bounded-hold | 27.91 | 20.00 | 3957 | 15.47 | 36.85 | 53.30 | 72.88
+disconnected_silent | abstain | 19.79 | 28.12 | 3957 | 15.49 | 36.91 | 53.44 | 53.44
+  ticks 20000 matched ticks 3957 violations 0
+hidden_reversal | no-change | 47.91 | 0.00 | 1358 | 7.22 | 22.57 | 41.46 | 115.24
+hidden_reversal | decay | 47.91 | 0.00 | 1358 | 7.19 | 22.54 | 40.85 | 114.79
+hidden_reversal | bounded-hold | 27.91 | 20.00 | 1358 | 5.98 | 15.89 | 32.55 | 81.10
+hidden_reversal | abstain | 6.79 | 41.12 | 1358 | 7.22 | 22.57 | 41.46 | 41.46
+  ticks 20000 matched ticks 1358 violations 0
+slide | no-change | 47.91 | 0.00 | 3597 | 1.10 | 2.87 | 4.69 | 12.37
+slide | decay | 47.91 | 0.00 | 3597 | 1.21 | 3.11 | 4.97 | 12.41
+slide | bounded-hold | 27.91 | 20.00 | 3597 | 1.35 | 3.21 | 4.91 | 7.06
+slide | abstain | 17.98 | 29.92 | 3597 | 1.10 | 2.87 | 4.69 | 4.69
+  ticks 20000 matched ticks 3597 violations 0
+seated_quiet | no-change | 67.64 | 0.00 | 32127 | 0.20 | 0.44 | 0.66 | 0.96
+seated_quiet | decay | 67.64 | 0.00 | 32127 | 0.20 | 0.44 | 0.66 | 0.96
+seated_quiet | bounded-hold | 41.76 | 25.88 | 32127 | 0.20 | 0.44 | 0.66 | 0.74
+seated_quiet | abstain | 32.13 | 35.51 | 32127 | 0.20 | 0.44 | 0.66 | 0.66
+  ticks 100000 matched ticks 32127 violations 0
+pivot | no-change | 47.91 | 0.00 | 1062 | 5.12 | 13.94 | 20.61 | 170.83
+pivot | decay | 47.91 | 0.00 | 1062 | 5.14 | 14.11 | 20.61 | 171.44
+pivot | bounded-hold | 27.91 | 20.00 | 1062 | 7.02 | 17.85 | 24.22 | 94.83
+pivot | abstain | 5.31 | 42.60 | 1062 | 5.12 | 13.94 | 20.61 | 20.61
+  ticks 20000 matched ticks 1062 violations 0
+turn | no-change | 47.91 | 0.00 | 1885 | 3.59 | 10.08 | 17.78 | 25.90
+turn | decay | 47.91 | 0.00 | 1885 | 3.64 | 10.11 | 17.53 | 26.17
+turn | bounded-hold | 27.91 | 20.00 | 1885 | 3.92 | 9.99 | 16.18 | 20.35
+turn | abstain | 9.43 | 38.48 | 1885 | 3.59 | 10.08 | 17.78 | 17.78
+  ticks 20000 matched ticks 1885 violations 0
+state_change | no-change | 80.00 | 0.00 | 18376 | 19.99 | 227.56 | 229.22 | 229.22
+state_change | decay | 80.00 | 0.00 | 18376 | 19.99 | 227.57 | 229.15 | 229.15
+state_change | bounded-hold | 66.67 | 13.33 | 18376 | 19.96 | 227.60 | 228.79 | 228.98
+state_change | abstain | 61.25 | 18.75 | 18376 | 19.99 | 227.56 | 229.22 | 229.22
+  ticks 30000 matched ticks 18376 violations 0
+stationary_hb50 | no-change | 100.00 | 0.00 | 91155 | 0.23 | 0.48 | 0.69 | 0.69
+stationary_hb50 | decay | 100.00 | 0.00 | 91155 | 0.23 | 0.46 | 0.68 | 0.68
+stationary_hb50 | bounded-hold | 100.00 | 0.00 | 91155 | 0.22 | 0.43 | 0.53 | 0.53
+stationary_hb50 | abstain | 91.16 | 8.84 | 91155 | 0.23 | 0.48 | 0.69 | 0.69
+  ticks 100000 matched ticks 91155 violations 0
+stationary_hb150 | no-change | 65.34 | 0.00 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+stationary_hb150 | decay | 65.34 | 0.00 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+stationary_hb150 | bounded-hold | 41.29 | 24.04 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+stationary_hb150 | abstain | 32.20 | 33.14 | 32200 | 0.19 | 0.36 | 0.38 | 0.38
+  ticks 100000 matched ticks 32200 violations 0
+seed 42: decay dominates no-change in every scenario: false
+seed 42: bounded-hold dominates no-change in every scenario: false
+seed 42: abstain dominates no-change in every scenario: false
+seed 7: decay dominates false worse in disconnected_silent,slide,pivot,turn,state_change lost availability in 0
+seed 7: bounded-hold dominates false worse in disconnected_silent,slide,pivot,turn,state_change lost availability in 9
+seed 7: abstain dominates false worse in  lost availability in 10
+seed 77: decay dominates false worse in disconnected_silent,slide,pivot,state_change lost availability in 0
+seed 77: bounded-hold dominates false worse in disconnected_silent,slide,pivot,state_change lost availability in 9
+seed 77: abstain dominates false worse in  lost availability in 10
+seed 2026: decay dominates false worse in disconnected_silent,slide,pivot,turn,state_change lost availability in 0
+seed 2026: bounded-hold dominates false worse in disconnected_silent,slide,pivot,state_change lost availability in 9
+seed 2026: abstain dominates false worse in  lost availability in 10
+seed 65535: decay dominates false worse in slide,pivot,turn,state_change lost availability in 0
+seed 65535: bounded-hold dominates false worse in slide,pivot,turn,state_change lost availability in 9
+seed 65535: abstain dominates false worse in  lost availability in 10
+seed 4294967295: decay dominates false worse in disconnected_silent,slide,pivot,turn,state_change lost availability in 0
+seed 4294967295: bounded-hold dominates false worse in disconnected_silent,slide,pivot,turn,state_change lost availability in 9
+seed 4294967295: abstain dominates false worse in  lost availability in 10
+test bridge::soak::network::uncertainty::uncertainty_comparison ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.49s
+
