@@ -1,0 +1,7 @@
+    Finished `release` profile [optimized] target(s) in 0.07s
+     Running unittests src\main.rs (target\release\build\slime-panda/68cb347294ce8194\out\SlimePanda-68cb347294ce8194.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 0.00s
+
