@@ -5,13 +5,14 @@
 use super::{
     clip::{Clip, START_US},
     firmware::{Firmware, IP_UDP, Traffic},
+    gaps::Probe,
     imu::{Imu, ImuParams},
     net::{Link, NetParams},
     profile::Profile,
     rng::{self, Rng},
     score::{Acc, Stats},
     still::Still,
-    study::{Outage, Study, StudyReport, StudyWindow},
+    study::{Study, StudyReport, StudyWindow},
 };
 use crate::{
     body::{self, Anchors, Dimensions, Frame},
@@ -102,13 +103,13 @@ type InFlight = Reverse<(u64, usize, u64, Vec<u8>)>;
 fn transmit(
     link: &mut Link,
     queue: &mut BinaryHeap<InFlight>,
-    outage: Option<Outage>,
+    study: &Study,
     board: usize,
     at: u64,
     bytes: Vec<u8>,
 ) {
     let arrival = link.route(at);
-    if outage.is_some_and(|o| o.covers(board, at)) {
+    if study.drops(board, at) {
         return;
     }
     if let Some(a) = arrival {
@@ -132,7 +133,7 @@ fn reply_until(
     {
         inbox[board].pop();
         let bytes = firmware[board].reply(a);
-        transmit(&mut links[board], queue, study.outage, board, a, bytes);
+        transmit(&mut links[board], queue, study, board, a, bytes);
     }
 }
 
@@ -140,9 +141,22 @@ pub(super) fn run_study(
     name: &str,
     clip: &Clip,
     profile: Profile,
+    params: (ImuParams, NetParams),
+    seed: u64,
+    study: &Study,
+) -> Result<Run> {
+    run_probed(name, clip, profile, params, seed, study, None)
+}
+
+/// probe is the opt-in pose-prior hook (docs/prior.md); None changes nothing.
+pub(super) fn run_probed(
+    name: &str,
+    clip: &Clip,
+    profile: Profile,
     (imu, net): (ImuParams, NetParams),
     seed: u64,
     study: &Study,
+    mut probe: Option<&mut Probe>,
 ) -> Result<Run> {
     let stream = |kind: u64, i: u64| Rng::derive(seed, &[rng::tag(name), profile.index(), kind, i]);
     let mut imus: Vec<Imu> = (0..6).map(|i| Imu::new(imu, stream(1, i))).collect();
@@ -216,7 +230,7 @@ pub(super) fn run_study(
                 );
                 let q = imus[i].sample(clip, i, at);
                 for bytes in firmware[i].step(at, q.to_array()) {
-                    transmit(&mut links[i], &mut wire_queue, study.outage, i, at, bytes);
+                    transmit(&mut links[i], &mut wire_queue, study, i, at, bytes);
                 }
             }
             reply_until(
@@ -237,7 +251,13 @@ pub(super) fn run_study(
             stills[i].tick(us, b);
             b.snapshot_at(i as u16 + 1, us, &mut snapshots, i);
         }
+        if let Some(p) = probe.as_deref_mut() {
+            p.apply(us, &mut snapshots);
+        }
         let f = solver.step(us, &snapshots, Anchors::default());
+        if let Some(p) = probe.as_deref_mut() {
+            p.after(f.status);
+        }
         let tracking = f.status == "tracking";
         if tracking && calibrated_at.is_none() {
             calibrated_at = Some(us);
@@ -246,6 +266,12 @@ pub(super) fn run_study(
             scored += 1;
             let ready = tracking && f.input_issues.is_empty();
             win.observe(study.window, us, ready);
+            if let Some(p) = probe.as_deref_mut() {
+                p.scored(us, ready, |s| {
+                    let (a, k, g, fl) = (&mut s.ankle, &mut s.knee, &mut s.angle, &mut s.floor);
+                    score(&f, &clip.truth(us), a, k, g, fl);
+                });
+            }
             if ready {
                 available += 1;
                 if let Some(t) = down_since.take() {

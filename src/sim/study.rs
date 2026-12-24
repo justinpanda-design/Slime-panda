@@ -44,6 +44,13 @@ impl Outage {
     }
 }
 
+impl Study {
+    pub fn drops(&self, board: usize, at: u64) -> bool {
+        self.outage.is_some_and(|o| o.covers(board, at))
+            || self.gaps.is_some_and(|g| g.covers(board, at))
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Study {
     pub fw: FwParams,
@@ -51,6 +58,8 @@ pub(super) struct Study {
     pub poll_us: Option<u64>,
     pub still: StillParams,
     pub outage: Option<Outage>,
+    /// Opt-in leg gap schedule for the pose-prior study.
+    pub gaps: Option<super::gaps::Gaps>,
     /// Scored window `[from, to)`; `None` for a plain run.
     pub window: Option<(u64, u64)>,
     pub min_end_us: u64,
@@ -225,6 +234,7 @@ fn study_for(cfg: &Config, window: Option<(u64, u64)>, outage: Option<Outage>) -
             hold_periods: cfg.hold,
         },
         outage,
+        gaps: None,
         window,
         min_end_us: window.map_or(0, |w| w.1),
     }

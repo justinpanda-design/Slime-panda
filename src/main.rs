@@ -3,6 +3,7 @@ mod body;
 mod bridge;
 mod cmu;
 mod motion;
+mod prior;
 mod space;
 use panda_protocol as protocol;
 mod recording;

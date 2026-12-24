@@ -12,6 +12,7 @@ use std::{
 
 mod clip;
 mod firmware;
+mod gaps;
 mod imu;
 mod net;
 mod profile;
