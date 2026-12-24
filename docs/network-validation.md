@@ -449,3 +449,165 @@ The final debug build repeated the 60-cycle table's availability, RMS and
 peak values. Two-cycle runs for seeds 0, 1, 7, 77, 2026, 20261223, 65535
 and 4294967295 gave 87.92–92.17% availability and 13.17–14.61 mm RMS at
 30% combined loss. Short runs alone underestimated worst-case recovery.
+
+## Uncertainty policies when a sensor goes quiet (offline only)
+
+`.\dev.cmd test --release --offline --locked --bin SlimePanda uncertainty -- --nocapture`
+runs `src/bridge/soak/network/uncertainty.rs`, a test-only module. It does not
+change `network-check`, the solver or any production path, and it leaves every
+earlier seed and table above untouched. Its random streams use their own salt,
+so seeds 20261223 and 42 reproduce exactly. `uncertainty_comparison` prints the
+tables below; five further seeds (7, 77, 2026, 65535, 4294967295, 100 trials
+each) print one line per policy.
+
+### Method
+
+This is a single-axis model: one thigh pitch angle at 100 Hz, scored at the
+0.44 m lever used elsewhere (error mm = 2 × 440 × sin(Δ/2)). It does not run the
+six-board solver, Rust quaternion handling or the bridge, so it measures the
+policy decision in isolation. The receiver's recovery barrier and the jitter
+term in confidence are not modeled. Host arrival is the source time plus a
+seeded 0, 2 or 4 ms delay. Measured angles add ±0.05° seeded noise. Truth,
+silence schedule, delay and scenario labels stay in the generator. A policy
+sees only the receipt log (host time, angle, epoch) and the current host time.
+Ticks are 2 ms. Each scenario has 200 seeded trials with a random silence
+start phase.
+
+Hard limits belong to the receiver. `guard` removes any output once the last
+receipt is 100 ms old or the board has been silent for 1 s, and counts each
+removal. All four policies recorded **0 override attempts** in every scenario
+and seed. `hard_expiry_is_never_extended` also feeds a deliberately rogue
+output to `guard`. In this model the 1 s board limit never binds, because the
+100 ms sensor limit always expires first.
+
+| Policy | Value while available | Withdrawn |
+|---|---|---|
+| `no-change` | Production-like: last receipt plus rate from the last two receipts (only if 50 ms apart or less) × horizon `min(age + 4 ms, 20 ms)`, advance capped at 8°, weighted by confidence `min(1, (100 ms − age) / 85 ms)` | Only at 100 ms |
+| `decay` | Same, but the prediction weight reaches 0 at 60 ms, so the output slides back to the last receipt. The last receipt stays available until 100 ms | Only at 100 ms |
+| `bounded-hold` | Last receipt plus rate × `min(age + 4 ms, 10 ms)`, full weight, never retracted | Explicitly at 60 ms |
+| `abstain` | `no-change` value | Explicitly once `(\|rate\| + 90°/s) × age` exceeds 4° (44 ms at rest, about 17 ms at 150°/s) |
+
+Scenarios (all with seeded parameters):
+
+- `stationary_silent`: still tracker, receipts stop. `disconnected_silent`: the
+  limb starts moving at the last receipt (40–160°/s), same silence. **The two
+  scenarios emit byte-identical receipts** (asserted for 50 trials), so every
+  policy produces identical outputs for both.
+- `hidden_reversal`: +150°/s for 300 ms, then a −150°/s reversal 0–20 ms into the silence.
+- `slide`: constant 8–16°/s through the silence.
+- `seated_quiet`: 80–84° with ±0.4° sway at 0.3 Hz. The firmware sends only changes over 0.15° or a 150 ms heartbeat. Scored over 1 s.
+- `pivot`: 60° smoothstep over 400 ms, silent 100–200 ms after it starts.
+- `turn`: 45° at 90°/s that stops 0–30 ms into the silence.
+- `state_change`: 30° step 0–50 ms into a 150 ms silence, then a new epoch resumes. History clears at the new epoch.
+- `stationary_hb50` and `stationary_hb150`: still tracker sending only heartbeats every 50 or 150 ms, with no packet lost. Scored over 1 s.
+
+Windows are 200 ms of silence (300 ms for `state_change`, 1 s for the quiet
+scenarios). `avail` is the share of window ticks with a value. `lost` is the
+percentage-point drop against `no-change`. **Matched** error covers ticks where
+all four policies have a value, so the same samples are compared. `own max` is
+each policy's worst error over every tick where it published, which includes
+the late ticks matched error excludes. Results are seed 20261223, 200 trials per scenario.
+
+### Results
+
+Entries are mm. Matched mean / p95 / max, then own max, then availability % (lost pp).
+
+| Scenario | Policy | Matched mean / p95 / max | Own max | Avail % (lost pp) |
+|---|---|---|---:|---:|
+| stationary_silent (4,013 matched) | no-change | 0.55 / 1.46 / 2.53 | 2.53 | 48.12 (0) |
+| | decay | 0.50 / 1.32 / 2.51 | 2.51 | 48.12 (0) |
+| | bounded-hold | 0.41 / 1.03 / 1.45 | 1.45 | 28.12 (20.00) |
+| | abstain | 0.55 / 1.46 / 2.53 | 2.53 | 20.07 (28.05) |
+| disconnected_silent (4,013) | no-change | 14.81 / 35.69 / 52.01 | 117.44 | 48.12 (0) |
+| | decay | 14.82 / 35.68 / 52.04 | 117.44 | 48.12 (0) |
+| | bounded-hold | 14.83 / 35.68 / 52.03 | 69.01 | 28.12 (20.00) |
+| | abstain | 14.81 / 35.69 / 52.01 | 52.01 | 20.07 (28.05) |
+| hidden_reversal (1,432) | no-change | 6.89 / 23.59 / 38.45 | 113.05 | 48.12 (0) |
+| | decay | 6.85 / 23.53 / 37.60 | 112.67 | 48.12 (0) |
+| | bounded-hold | 5.93 / 16.54 / 31.27 | 78.12 | 28.12 (20.00) |
+| | abstain | 6.89 / 23.59 / 38.45 | 38.45 | 7.16 (40.96) |
+| slide (3,647) | no-change | 1.14 / 2.90 / 4.60 | 12.56 | 48.12 (0) |
+| | decay | 1.24 / 3.16 / 4.99 | 12.60 | 48.12 (0) |
+| | bounded-hold | 1.35 / 3.22 / 4.90 | 7.06 | 28.12 (20.00) |
+| | abstain | 1.14 / 2.90 / 4.60 | 4.60 | 18.23 (29.88) |
+| seated_quiet (32,066) | no-change | 0.21 / 0.44 / 0.66 | 0.97 | 67.61 (0) |
+| | decay | 0.21 / 0.44 / 0.66 | 0.97 | 67.61 (0) |
+| | bounded-hold | 0.21 / 0.44 / 0.66 | 0.74 | 41.71 (25.91) |
+| | abstain | 0.21 / 0.44 / 0.66 | 0.66 | 32.07 (35.55) |
+| pivot (1,133) | no-change | 4.77 / 11.90 / 21.52 | 171.04 | 48.12 (0) |
+| | decay | 4.79 / 11.90 / 21.52 | 171.57 | 48.12 (0) |
+| | bounded-hold | 7.00 / 18.27 / 23.45 | 94.74 | 28.12 (20.00) |
+| | abstain | 4.77 / 11.90 / 21.52 | 21.52 | 5.67 (42.45) |
+| turn (1,956) | no-change | 3.73 / 10.42 / 18.58 | 26.19 | 48.12 (0) |
+| | decay | 3.75 / 10.53 / 18.34 | 26.47 | 48.12 (0) |
+| | bounded-hold | 3.75 / 10.35 / 16.35 | 21.06 | 28.12 (20.00) |
+| | abstain | 3.73 / 10.42 / 18.58 | 18.58 | 9.78 (38.34) |
+| state_change (18,409) | no-change | 21.91 / 227.83 / 229.94 | 229.94 | 80.07 (0) |
+| | decay | 21.90 / 227.81 / 229.92 | 229.92 | 80.07 (0) |
+| | bounded-hold | 21.87 / 227.78 / 229.01 | 229.01 | 66.73 (13.33) |
+| | abstain | 21.91 / 227.83 / 229.94 | 229.94 | 61.36 (18.70) |
+| stationary_hb50 (91,122) | no-change | 0.24 / 0.49 / 0.68 | 0.68 | 100.00 (0) |
+| | decay | 0.23 / 0.47 / 0.68 | 0.68 | 100.00 (0) |
+| | bounded-hold | 0.22 / 0.44 / 0.53 | 0.53 | 100.00 (0) |
+| | abstain | 0.24 / 0.49 / 0.68 | 0.68 | 91.12 (8.88) |
+| stationary_hb150 (32,200) | no-change | 0.19 / 0.36 / 0.38 | 0.38 | 65.34 (0) |
+| | decay | 0.19 / 0.36 / 0.38 | 0.38 | 65.34 (0) |
+| | bounded-hold | 0.19 / 0.36 / 0.38 | 0.38 | 41.31 (24.02) |
+| | abstain | 0.19 / 0.36 / 0.38 | 0.38 | 32.20 (33.14) |
+
+Seed 42 gives the same pattern (for example `pivot` p95 13.94 → 14.11 decay,
+17.85 bounded-hold; `slide` mean 1.10 → 1.21 decay, 1.35 bounded-hold). The five
+extra seeds each reported the same qualitative result: no policy dominated.
+
+### Findings
+
+- **Stationary and disconnected are indistinguishable.** With identical
+  receipts, all four policies emit the same value on every tick. The only
+  difference is truth. With the same outputs the disconnected tracker's worst
+  error is 117.44 mm against 2.53 mm for the stationary one under `no-change`,
+  and its matched mean is 14.81 mm against 0.55 mm. No policy in this set reads
+  intent from silence, and none can without extending validity.
+- **Nothing dominates.** Every policy is worse than `no-change` somewhere on
+  matched error or availability:
+  - `abstain` matches `no-change` exactly on matched error (it shares the value
+    path) but loses 18.70–42.45 pp of availability in every silent scenario and
+    8.88 pp even on a healthy 50 ms heartbeat, where a still tracker's pose
+    is withdrawn between 44 and 50 ms. Its benefit is the removed tail: own max
+    falls 117.44 → 52.01 mm (disconnected), 113.05 → 38.45 (hidden reversal) and
+    171.04 → 21.52 (pivot). That tail is simply not published.
+  - `bounded-hold` helps hidden reversal (p95 23.59 → 16.54 mm, max 38.45 →
+    31.27) and the still tracker, but regresses the **pivot** (mean 4.77 → 7.00,
+    p95 11.90 → 18.27, max 21.52 → 23.45) and the slide (mean 1.14 → 1.35). It also
+    withdraws at 60 ms, losing 20 pp, 24.02 pp on a 150 ms heartbeat and 25.91 pp when seated.
+  - `decay` keeps availability, but regresses slide (mean 1.14 → 1.24, p95
+    2.90 → 3.16, max 4.60 → 4.99). On pivot it raises mean 4.77 → 4.79
+    and own max 171.04 → 171.57. Its gains (hidden reversal p95 23.59 → 23.53,
+    still tracker mean 0.55 → 0.50) are within a few percent of the noise.
+- **Hidden abrupt motion is not recoverable.** `no-change` own max exceeds
+  110 mm in hidden reversal and exceeds 170 mm in pivot. Silence alone cannot say which way
+  the limb turned, matching the same-history bound above. The only tail control
+  here is not publishing.
+- **State change.** The 30° step contributes 227 mm of error to every policy
+  until the resume at 150 ms. History clears at the new epoch, so no policy
+  carries the old rate into the new state.
+- **Stationary heartbeats.** At 150 ms all policies lose what hard expiry
+  removes: 34.66% of ticks, with no policy able to gain it back. `abstain` and
+  `bounded-hold` additionally lose 33.14 and 24.02 pp.
+- **Hard expiry.** No policy extended validity, and `no_policy_gains_availability_over_no_change`
+  checks that none publishes on a tick `no-change` lacks.
+
+### Recommendation
+
+**No promotion.** Keep all three alternatives test-only and leave production
+behavior unchanged. The promotion rule was availability no lower and no
+matched mean, p95 or max regression in any scenario. `decay` is the only policy
+that keeps availability, and it regresses the slide on every seed (mean +0.09 to
++0.12 mm) and the pivot on most. `bounded-hold` and `abstain` cost 20–42 pp of
+availability. `abstain` is worth revisiting only as an explicit diagnostic flag
+for a consumer that prefers no pose over an unseen tail. That is a product
+decision and needs an independent measure of what a withdrawn pose costs in VR.
+
+Limits: single axis, no solver or quaternion path, synthetic delay of at most
+4 ms, no recovery barrier, no firmware timing and no measured heartbeat
+behavior. Thresholds (4°, 90°/s, 60 ms, 10 ms) were chosen once and not tuned
+on these seeds; a tuned variant would need held-out seeds.
