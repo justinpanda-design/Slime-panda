@@ -68,13 +68,13 @@ impl Scores {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
-pub(super) struct Gap {
-    pub(super) begin: u64,
-    pub(super) policy: Policy,
+pub(crate) struct Gap {
+    pub(crate) begin: u64,
+    pub(crate) policy: Policy,
 }
 
 impl Gap {
-    pub(super) fn all(begin: u64) -> Self {
+    pub(crate) fn all(begin: u64) -> Self {
         Self {
             begin,
             policy: Policy::All,
@@ -83,7 +83,7 @@ impl Gap {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
-pub(super) enum Policy {
+pub(crate) enum Policy {
     All,
     MovingThigh,
     StaggeredThighs,
@@ -91,7 +91,7 @@ pub(super) enum Policy {
 }
 
 impl Policy {
-    pub(super) fn offset(self, side: usize) -> u64 {
+    pub(crate) fn offset(self, side: usize) -> u64 {
         if matches!(self, Self::StaggeredThighs) && side == 1 {
             50
         } else {
@@ -99,7 +99,7 @@ impl Policy {
         }
     }
 
-    pub(super) fn drops(self, board: usize, moving: usize, elapsed: u64) -> bool {
+    pub(crate) fn drops(self, board: usize, moving: usize, elapsed: u64) -> bool {
         match self {
             Self::All => true,
             Self::MovingThigh => board == 2 + moving,
@@ -111,17 +111,17 @@ impl Policy {
         }
     }
 
-    pub(super) fn stationary(self) -> bool {
+    pub(crate) fn stationary(self) -> bool {
         matches!(self, Self::Stationary { .. })
     }
 
-    pub(super) fn suppress(self, us: u64, pitch: f64, (last, previous): (u64, f64)) -> bool {
+    pub(crate) fn suppress(self, us: u64, pitch: f64, (last, previous): (u64, f64)) -> bool {
         matches!(self, Self::Stationary { heartbeat_ms }
             if pitch == previous && us - last < heartbeat_ms * 1000)
     }
 }
 
-pub(super) fn schedules() -> impl Iterator<Item = Gap> {
+pub(crate) fn schedules() -> impl Iterator<Item = Gap> {
     [5740, 5770, 5800, 5810, 5840]
         .into_iter()
         .map(Gap::all)
