@@ -67,10 +67,10 @@ if ($Broad) {
     if ($LASTEXITCODE) { throw 'BROAD fetch or verification failed' }
     & $Python -B (Join-Path $root 'src\motion\drift\broad_yaw.py')
     if ($LASTEXITCODE) { throw 'BROAD drift trace derivation failed' }
-    $broad = @(Import-Csv (Join-Path $PSScriptRoot 'corpus.csv') | Where-Object { $_.path -like 'target/imu/broad/*' })
-    foreach ($row in $broad) {
+    $broadRows = @(Import-Csv (Join-Path $PSScriptRoot 'corpus.csv') | Where-Object { $_.path -like 'target/imu/broad/*' })
+    foreach ($row in $broadRows) {
         $f = Join-Path $root $row.path
         if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne $row.sha256) { throw "BROAD mismatch $f" }
     }
-    Write-Host "BROAD files verified: $($broad.Count)"
+    Write-Host "BROAD files verified: $($broadRows.Count)"
 }
