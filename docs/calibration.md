@@ -129,3 +129,65 @@ Reproduce: `SlimePanda mocap-sim --all --profile all --calibration <value>`.
 - No held-out clip was used for any choice. The 8 degree threshold, 1 s minimum, 0.5 s quiet
   time and 90% dominance were fixed before the first run and not tuned.
 - Seed 1 only.
+
+## Round 2: human posture and pose-independent calibration (not yet measured)
+
+Owner feedback: people never stand in the assumed neutral, so imperfect posture is
+the normal case. Branch `panda/calibration-2`.
+
+### Posture model (`mocap-sim --posture`, `src/sim/posture.rs`)
+
+This option replaces the 1 to 2 degree `neutral_deg` with one structured standing posture
+per run. Values are degrees, 1 sigma. They are assumptions of the order reported for relaxed
+standing (pelvic tilt of a few degrees, knees 0 to 10 degrees flexed, feet turned out about
+5 to 10 degrees). No dataset was fitted.
+
+| Segment | Draw |
+|---|---|
+| Pelvis | tilt N(0, 4), weight-shift roll N(0, 2.5), yaw N(0, 3) |
+| Chest | pelvis plus flexion N(0, 4), roll N(0, 2), yaw N(0, 3) |
+| Thigh | flexion N(2, 4), abduction +-N(2, 2.5) plus half the pelvis roll, axial rotation N(0, 4) |
+| Knee | flexion U(0, 10); shin flexion is thigh flexion minus this |
+| Shin | thigh axial rotation plus foot turn-out +-N(8, 4), outward |
+
+### Methods (`--calibration`, all opt-in, `src/calibration.rs`)
+
+- `axis`: no guided motion. During normal motion, the thigh-to-shin rotation increments
+  between 20 ms samples give the knee hinge axis in each sensor's frame. This is a
+  Seel-style dominant-axis fit; the dominant axis must hold more than 80% of the rotation
+  energy. Each leg sensor is rotated so the hinge lies on the lateral axis. The correction is
+  bounded to 12 degrees and fades in over 150 moving samples. It applies only when both
+  the thigh and shin sensors of a leg have found a hinge.
+- `knee`: `axis` plus the prior that the knee nearly reaches full extension. The 5th
+  percentile of knee flexion is moved to 3 degrees by rotating the shin sensor about the
+  hinge. The correction is bounded to 12 degrees and applies only when that percentile is
+  within 25 degrees.
+- `online`: `knee` plus background levelling. Whenever a leg is still for 100 ms, with the
+  knee under 15 degrees and the thigh under 25 degrees from the hold, the mean of those
+  stances pulls flexion and abduction towards vertical. It is bounded to 10 degrees and fades
+  in over 150 stances. The report field `settle_s` is the time after scoring starts when the
+  left-leg correction last changed by more than 0.5 degree per second.
+- Headset reference: not implemented. `body::Anchors.head` exists, but the sim feeds no
+  head anchor, and constraining the pelvis and torso needs a head-to-pelvis model that is
+  not in this branch.
+
+Statistics come from rotations since the neutral hold, and corrections are recomputed
+from them each time, so a wrong correction cannot feed back into later estimates.
+
+### Status
+
+The code builds, and `fmt --check` and `clippy -D warnings` are clean. **Windows Code
+Integrity now refuses every newly built binary (the app and the test executables) with
+error 4551**: CodeIntegrity event 3077, policy `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`,
+"did not meet the Enterprise signing level". The block is not bypassed. No round 2
+numbers exist yet, and the default stays `neutral`. When binaries are allowed again, run:
+
+```powershell
+foreach ($m in 'neutral','control','swing-yaw','axis','knee','online','oracle') {
+  .\target\release\SlimePanda.exe mocap-sim --all --profile all --posture --calibration $m > "target\cal2\$m.json"
+}
+```
+
+Then compare `swing-yaw` against `control` and the online methods against `neutral`.
+Check the per-clip regressions on the crawl clips (111_03, 111_12) and the other unusual
+clips before any default change.

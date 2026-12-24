@@ -21,6 +21,8 @@ pub(super) struct ImuParams {
     pub mount_deg: f64,
     /// Calibration-pose error: the wearer's true neutral differs from identity.
     pub neutral_deg: f64,
+    /// Structured human standing posture (sim/posture.rs) replaces neutral_deg.
+    pub posture: bool,
     /// Per-board world heading offset at start (degrees, 1 sigma).
     pub heading_deg: f64,
     /// Fusion output lag in microseconds.

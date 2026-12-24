@@ -15,6 +15,7 @@ mod clip;
 mod firmware;
 mod imu;
 mod net;
+mod posture;
 mod profile;
 mod rng;
 mod run;
@@ -53,6 +54,9 @@ pub struct Options {
     /// Calibration method (docs/calibration.md). oracle is a bound, not a method.
     #[arg(long, value_enum, default_value = "neutral")]
     calibration: CalChoice,
+    /// Human standing posture during calibration instead of the 1 to 2 degree profile error
+    #[arg(long)]
+    posture: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -62,6 +66,9 @@ enum CalChoice {
     SwingYaw,
     /// Swing timeline without any correction: the control for swing and swing-yaw.
     Control,
+    Axis,
+    Knee,
+    Online,
     /// Perfect calibration pose and heading: the most any calibration could gain.
     Oracle,
 }
@@ -176,23 +183,33 @@ pub fn run(o: Options) -> Result<Output> {
         for &profile in &profiles {
             let start = Instant::now();
             let r = match o.calibration {
-                CalChoice::Neutral => run::run(name, &clip, profile, o.seed)?,
                 CalChoice::Oracle => {
                     let (imu, net) = profile.params();
                     let imu = ImuParams {
                         neutral_deg: 0.,
                         heading_deg: 0.,
+                        posture: false,
                         ..imu
                     };
                     run::run_with(name, &clip, profile, (imu, net), o.seed)?
                 }
-                CalChoice::Swing | CalChoice::SwingYaw | CalChoice::Control => {
-                    let mode = match o.calibration {
+                other => {
+                    let (imu, net) = profile.params();
+                    let imu = ImuParams {
+                        posture: o.posture,
+                        ..imu
+                    };
+                    let mode = match other {
                         CalChoice::Swing => Calibration::Swing,
                         CalChoice::SwingYaw => Calibration::SwingYaw,
-                        _ => Calibration::Control,
+                        CalChoice::Control => Calibration::Control,
+                        CalChoice::Axis => Calibration::Axis,
+                        CalChoice::Knee => Calibration::Knee,
+                        CalChoice::Online => Calibration::Online,
+                        _ => Calibration::Neutral,
                     };
-                    run::run(name, &clip.clone().with_calibration(mode), profile, o.seed)?
+                    let clip = clip.clone().with_calibration(mode);
+                    run::run_with(name, &clip, profile, (imu, net), o.seed)?
                 }
             };
             wall += start.elapsed().as_secs_f64();
@@ -398,6 +415,7 @@ mod tests {
             speed: true,
             stillness: false,
             calibration: CalChoice::Neutral,
+            posture: false,
         };
         let out = run(o(ProfileChoice::Combined)).unwrap();
         // Partial data must fail, not pass quietly.

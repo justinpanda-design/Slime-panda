@@ -41,7 +41,7 @@ impl Clip {
         self.calibration
     }
     fn guided_us(&self) -> u64 {
-        if self.calibration == Calibration::Neutral {
+        if !self.calibration.guided() {
             0
         } else {
             SWING_US + SETTLE_US
