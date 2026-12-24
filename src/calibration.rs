@@ -13,6 +13,11 @@ pub(crate) const QUIET_US: u64 = 500_000;
 pub(crate) const TIMEOUT_US: u64 = 15_000_000;
 /// The dominant axis must hold this share of the rotation energy.
 const DOMINANCE: f64 = 0.9;
+/// Quality gate of `AxisGated`: a hinge fit is trusted only with this energy share
+/// and sample count. Fixed a priori from the development split's fit statistics,
+/// never tuned on held-out clips. Noise and loss lower both, so a poor fit gives neutral.
+const GATE_DOMINANCE: f64 = 0.95;
+const GATE_SAMPLES: u32 = 300;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Calibration {
@@ -27,6 +32,8 @@ pub enum Calibration {
     Control,
     /// No guided motion. Knee hinge axis from natural motion corrects each leg sensor's lateral and axial alignment.
     Axis,
+    /// Axis, but each leg falls back to neutral unless both hinge fits are clean (quality gate).
+    AxisGated,
     /// xis plus the prior that the knee nearly reaches full extension.
     Knee,
     /// knee plus slow background re-levelling of the legs whenever the wearer stands straight and still.
@@ -40,7 +47,7 @@ impl Calibration {
     }
     fn online_level(self) -> u8 {
         match self {
-            Self::Axis => 1,
+            Self::Axis | Self::AxisGated => 1,
             Self::Knee => 2,
             Self::Online => 3,
             _ => 0,
@@ -130,6 +137,7 @@ pub(crate) fn alignment(mode: Calibration, axis: V) -> Q {
 /// Every correction is bounded and fades in with its confidence.
 pub(crate) struct Online {
     level: u8,
+    gated: bool,
     legs: [Leg; 2],
     settled: Option<(u64, u64, [Q; 2])>,
 }
@@ -179,6 +187,7 @@ impl Online {
         let level = mode.online_level();
         (level > 0).then(|| Self {
             level,
+            gated: mode == Calibration::AxisGated,
             legs: Default::default(),
             settled: None,
         })
@@ -195,7 +204,7 @@ impl Online {
             leg.last = us;
             leg.sample(thigh, shin);
         }
-        let (t, s) = leg.corrections(self.level);
+        let (t, s) = leg.corrections(self.level, self.gated);
         if side == 0 {
             let now = [t, s];
             match &mut self.settled {
@@ -264,10 +273,15 @@ impl Leg {
         }
         None
     }
-    fn corrections(&self, level: u8) -> (Q, Q) {
+    fn corrections(&self, level: u8, gated: bool) -> (Q, Q) {
         let fade = |n: u32| (f64::from(n) / 150.).min(1.);
         let axis = |s: &Swing| {
-            s.axis_with(10, 0.8).map_or(V::ZERO, |a| {
+            let (min, dom) = if gated {
+                (GATE_SAMPLES, GATE_DOMINANCE)
+            } else {
+                (10, 0.8)
+            };
+            s.axis_with(min, dom).map_or(V::ZERO, |a| {
                 Q::from_rotation_arc(V::X, a)
                     .to_scaled_axis()
                     .clamp_length_max(MAX_FIX)

@@ -368,3 +368,8 @@ GitHub Actions run [Study #3](https://github.com/justinpanda-design/Slime-panda/
 `zupt_wb` never made relative RMS or max worse in any of the 16 scenarios, including every trap. The head-anchor check fixed the slow-twist trap that defeated plain zupt (harm 17.98 -> 0.63 deg). It only helps while the whole body is still, so it does nothing during walking. `knee_cap` and `combo` fail the 1 degree harm limit on recorded CMU motion.
 
 **Verdict:** `zupt_wb` is the first drift method with no measured harm. It is a candidate for an opt-in production option (it needs a head anchor). `knee_cap` and `combo` stay test-only.
+
+### Production opt-in: StillBias (src/motion/stillbias.rs)
+
+The zupt_wb rule now lives in production code and the drift harness calls it, so the measured results above are unchanged. It is **off by default** and not wired into the server. To enable, build it with `motion::stillbias::StillBias::opt_in(dt, true)` and call `step(&quaternions, head_yaw)` each tick; the result is the per-tracker yaw correction `Ry(c) * measured`. With `opt_in(dt, false)` `step` returns zeros.
+

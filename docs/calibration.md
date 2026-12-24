@@ -216,3 +216,8 @@ Per-clip, held-out, clips whose ankle max got more than 5 mm worse than neutral:
 | knee | 2 (90_01 +62.8) | 1 (+17.6) | 1 (+20.1) | 3 (115_01 +74.0) | 0 |
 
 **Findings.** Realistic posture makes neutral calibration about 3x worse than the earlier 1-2 degree profile (clean held-out 7.1 -> 91.9 mm with perfect calibration as the floor). `axis` (knee joint axis from walking) is the best method: drift held-out RMS 83.6 -> 59.1 mm and p95 150 -> 108 mm, clean 91.9 -> 78.8 mm. It gives nothing under sensor noise, because noise hides the hinge axis, and it makes two held-out clips' worst case worse under noise or loss. **Verdict:** not the default yet. Next step: only apply the axis estimate when its fit quality is good, and fall back to neutral otherwise.
+
+### xis-gated (opt-in quality gate, not yet measured)
+
+Study measured xis cutting held-out drift ankle RMS 83.6 -> 59.1 mm but worsening clips under noise (104_01 +17.6 mm) and loss (91_01 +9.9 mm), because noise hides the hinge axis. `--calibration axis-gated` is `axis` with a fit-quality gate: a leg's thigh and shin hinge fits must each hold at least 95% of the rotation energy on the dominant axis (`axis` accepts 80%) over at least 300 samples (`axis`: 10), else that leg stays neutral. Noise and loss lower both numbers, so those clips should fall back. The thresholds (95% energy, 300 samples) are first guesses set before any run; they have not been fitted to any clips. Re-fit them on the development split only, never on held-out clips. `axis` is unchanged. The Study workflow calibration loop includes `axis-gated`; its result must be read from CI.
+
