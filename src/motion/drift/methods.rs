@@ -135,121 +135,13 @@ impl Method for HingeKalman {
     }
 }
 
-/// (b) ZUPT-like: while a tracker's own orientation is still, its measured
-/// yaw rate is drift. Bias is estimated per tracker and integrated through
-/// motion. Stillness uses 0.5 s smoothed-orientation increments.
-///
-/// With `whole` set (experiment "zupt_wb"), a window only counts when every
-/// body tracker AND the head anchor are still at once, and the head's own yaw
-/// rate over the window is subtracted from each tracker's rate. A slow
-/// deliberate twist moves the head too, so the window is rejected.
-pub(super) struct StillBias {
-    dt: f64,
-    tick: u64,
-    hop: u64,
-    whole: bool,
-    smooth: [Q; N],
-    snaps: VecDeque<[Q; N]>,
-    head_smooth: f64,
-    head_snaps: VecDeque<f64>,
-    bias: [f64; N],
-    seen: [u32; N],
-    c: [f64; N],
-}
+/// (b) ZUPT-like per-tracker bias, and "zupt_wb" whole-body variant: the rule
+/// lives in production code (`motion::stillbias`) so the study measures it.
+pub(super) use crate::motion::stillbias::StillBias;
 
-/// Head-anchor yaw change per 0.5 s hop above which the whole body is not
-/// still (0.08 deg/s). A 0.15 deg/s twist moves 0.075 deg per hop and is rejected.
-const HEAD_STILL: f64 = 0.04;
-
-impl StillBias {
-    pub fn new(dt: f64) -> Self {
-        Self {
-            dt,
-            tick: 0,
-            hop: hop(0.5, dt),
-            whole: false,
-            smooth: [Q::IDENTITY; N],
-            snaps: VecDeque::new(),
-            head_smooth: 0.,
-            head_snaps: VecDeque::new(),
-            bias: [0.; N],
-            seen: [0; N],
-            c: [0.; N],
-        }
-    }
-    pub fn whole_body(dt: f64) -> Self {
-        Self {
-            whole: true,
-            ..Self::new(dt)
-        }
-    }
-}
-
-impl Method for StillBias {
+impl Method for StillBias<N> {
     fn step(&mut self, m: &Pose, head: f64) -> [f64; N] {
-        let alpha = 1. - (-self.dt / 0.5).exp();
-        for i in 0..N {
-            self.smooth[i] = if self.tick == 0 {
-                m[i]
-            } else {
-                self.smooth[i]
-                    .slerp(nearest(m[i], self.smooth[i]), alpha)
-                    .normalize()
-            };
-        }
-        if self.tick == 0 {
-            self.head_smooth = head;
-        } else {
-            self.head_smooth += alpha * wrap(head - self.head_smooth);
-        }
-        if self.tick.is_multiple_of(self.hop) {
-            self.snaps.push_back(self.smooth);
-            self.head_snaps.push_back(self.head_smooth);
-            if self.snaps.len() > 5 {
-                self.snaps.pop_front();
-                self.head_snaps.pop_front();
-            }
-            if self.snaps.len() == 5 {
-                let span = 4. * self.hop as f64 * self.dt;
-                let mut still = [true; N];
-                let mut rate = [0.; N];
-                for i in 0..N {
-                    let mut total = 0.;
-                    for k in 1..5 {
-                        let (a, b) = (self.snaps[k - 1][i], self.snaps[k][i]);
-                        let w = (nearest(b, a) * a.conjugate()).to_scaled_axis();
-                        still[i] &= V::new(w.x, 0., w.z).length() <= 0.10_f64.to_radians()
-                            && w.y.abs() <= 0.15_f64.to_radians();
-                        total += w.y;
-                    }
-                    rate[i] = total / span;
-                }
-                let mut head_rate = 0.;
-                if self.whole {
-                    let mut all = still.iter().all(|&s| s);
-                    for k in 1..5 {
-                        let d = wrap(self.head_snaps[k] - self.head_snaps[k - 1]);
-                        all &= d.abs() <= HEAD_STILL.to_radians();
-                        head_rate += d / span;
-                    }
-                    still = [all; N];
-                }
-                for i in 0..N {
-                    if still[i] {
-                        self.seen[i] += 1;
-                        let gain = (1. / f64::from(self.seen[i])).max(0.05);
-                        self.bias[i] += gain * (rate[i] - head_rate - self.bias[i]);
-                    }
-                }
-            }
-        }
-        for i in 0..N {
-            if self.seen[i] >= 4 {
-                self.c[i] -= self.bias[i] * self.dt;
-            }
-        }
-        self.tick += 1;
-        self.c
+        StillBias::step(self, m, head)
     }
 }
 
@@ -517,7 +409,7 @@ impl Method for KneeCap {
 }
 
 /// (f) Whole-body zupt plus capped knee correction, summed.
-pub(super) struct Combo(StillBias, KneeCap);
+pub(super) struct Combo(StillBias<N>, KneeCap);
 
 impl Method for Combo {
     fn step(&mut self, m: &Pose, head: f64) -> [f64; N] {

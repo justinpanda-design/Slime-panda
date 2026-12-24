@@ -137,6 +137,8 @@ impl Motion {
     }
 }
 
+pub mod stillbias;
+
 #[cfg(test)]
 mod broad;
 #[cfg(test)]
