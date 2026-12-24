@@ -65,7 +65,7 @@ Write-Host "CMU evaluation clips verified: $n"
 
 if ($Train) {
     $rows = @(Import-Csv (Join-Path $PSScriptRoot 'cmu-train.csv'))
-    $n = Copy-Verified $rows { param($r) Join-Path $src ('data\' + $r.path) } { param($r) Join-Path $root ('target\cmu-train\' + $r.path) }
+    $n = Copy-Verified $rows { param($r) Join-Path $src ('data\' + $r.path) } { param($r) Join-Path $root ('target\cmu-train\' + (Split-Path $r.path -Leaf)) }
     Write-Host "CMU training clips verified: $n"
 }
 
