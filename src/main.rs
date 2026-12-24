@@ -3,6 +3,7 @@ mod body;
 mod bridge;
 mod calibration;
 mod cmu;
+mod connectivity;
 mod motion;
 mod space;
 use panda_protocol as protocol;
