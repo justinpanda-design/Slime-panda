@@ -239,3 +239,12 @@ is a filtered test summary retaining target errors and counts. The
 inventory contains hashes of locally observed files, not an independent
 publisher signature. Treat timing fields as observations, never golden
 values. The full technical tables and test definitions remain in Git.
+
+## GitHub workflows
+
+Local test executables can be blocked by Windows Smart App Control (os error 4551). GitHub's Windows runners are not, and are free for this public repository.
+
+- **CI** (`.github/workflows/ci.yml`) runs on every pushed branch: fmt, strict clippy, release tests and `tools/verify.ps1 -Quick`. Failing test lines are published as annotations, readable without signing in at `https://api.github.com/repos/<owner>/<repo>/check-runs/<id>/annotations`.
+- **Study** (`.github/workflows/study.yml`) runs on branches named `study/*`. `tools/fetch-corpus.ps1 -Train -Broad` downloads the pinned CMU mirror and BROAD trials and checks every file against `tools/corpus.csv` and `tools/cmu-train.csv`. Results are committed to the `study-results` branch under `results/<branch>/<run>/`. A full run takes 20-40 minutes.
+- Check a new run a few minutes in (data download and build) before waiting for the long studies.
+- Publishing: the local history carries the owner's personal email on old commits. Never push it directly. Rewrite authors to the GitHub noreply address in a separate clone first and confirm `git log --format='%ae'` shows no personal address.
