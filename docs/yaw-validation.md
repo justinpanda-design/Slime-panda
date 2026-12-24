@@ -54,3 +54,16 @@ gap can prevent reacquisition indefinitely. The turn assumes time-matched
 observations; latency, mounting changes in other axes, and recorded human
 motion remain untested. These regressions rule out automatic use on this
 evidence alone.
+
+## Per-tracker drift estimators without a reference
+
+[drift.md](drift.md) tests the case this page could not: no independent cue,
+only the five body IMUs. It compares kinematic hinge constraints (heading
+and angular-rate forms), stationary yaw-rate bias estimation and gait-cycle
+heading consensus. It uses synthetic motion, BROAD gyro drift and CMU motion
+across true turns, pivots, seated leg rotation, a slow twist and the biased-reference trap.
+Each method fails at least one of them. A slow 0.15°/s twist is absorbed as bias
+(17.98° self-inflicted), seated tibial rotation is read as hinge drift
+(13.48°), and a truly rotated torso is "corrected" by the gait consensus
+(20.00°), which is the mirror of the biased-reference trap above. No automatic
+yaw correction is promoted, and there is no runtime flag.
