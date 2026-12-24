@@ -59,7 +59,7 @@ jobs:
           $t = 'cargo','test','--release','--locked','--bin','SlimePanda'
           Step prior-gap-study { & $t[0] $t[1..5] sim::gaps::eval::gap_study -- --ignored --exact --nocapture }
           Step baseline { & $app mocap-sim --all --profile all }
-          foreach ($m in 'neutral','control','swing-yaw','axis','knee','online','oracle') {
+          foreach ($m in 'neutral','control','swing-yaw','axis','axis-gated','knee','online','oracle') {
             Step "calibration-posture-$m" { & $app mocap-sim --all --profile all --posture --calibration $m }
           }
           Step stillness { & $app mocap-sim --all --stillness }

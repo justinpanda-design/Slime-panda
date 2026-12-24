@@ -68,6 +68,7 @@ enum CalChoice {
     /// Swing timeline without any correction: the control for swing and swing-yaw.
     Control,
     Axis,
+    AxisGated,
     Knee,
     Online,
     /// Perfect calibration pose and heading: the most any calibration could gain.
@@ -205,6 +206,7 @@ pub fn run(o: Options) -> Result<Output> {
                         CalChoice::SwingYaw => Calibration::SwingYaw,
                         CalChoice::Control => Calibration::Control,
                         CalChoice::Axis => Calibration::Axis,
+                        CalChoice::AxisGated => Calibration::AxisGated,
                         CalChoice::Knee => Calibration::Knee,
                         CalChoice::Online => Calibration::Online,
                         _ => Calibration::Neutral,
