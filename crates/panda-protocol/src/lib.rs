@@ -3,6 +3,7 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 pub mod stillness;
+pub mod timestamp;
 
 pub type Quat = [f64; 4]; // xyzw
 
