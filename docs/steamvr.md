@@ -32,6 +32,43 @@ The fixture uses blocking reads and writes. `--stress` injects write refusals be
 
 Publication checks the age of the headset observation used in the solve even when a newer observation has arrived. A refused initial BUSY remains pending until accepted or replaced by fresh motion. Initial invalidations have priority; subsequent retries rotate with motion. Negotiation timeout discards cached identities and samples.
 
+### Mock fault matrix (bridge safety)
+
+`bridge-check --stress` and `--pipes --stress` add a `safety` object to the report. The baseline fields (234 positions, 78 blocked ticks, 42 coalesced, 12 invalidations, 22 ignored, 10 ms exposure) are unchanged and a test pins them; plain `bridge-check` has no `safety` field. The matrix is computed once per process from `src/bridge/safety.rs`, which injects each fault alone into the production `Writer` and reads the result from a separate mock driver (`src/bridge/safety/driver.rs`). The mock driver decodes the real wire bytes and models only visibility: whether a valid pose is shown, and whether it is only the default origin pose. It is not the real driver.
+
+**Exposure** is the time a valid pose is visible while the client wants none (stale), or while only the default origin pose has been shown. Counting matches the baseline fixture: one sample per 2 ms tick, taken after the client write and driver events of that tick, so every figure carries a quantisation of up to one tick. Each row is the worst case over fault phases at tick resolution. `null` in the JSON (unbounded below) means still exposed at the end of a 1.5 s window. Mitigations are `Policy` values on the writer. `Policy::default()` is the shipped behaviour and changes no wire bytes. All mitigations use only existing Added, Position and Status frames, so the five Java-reference fixtures still apply. The driver rows marked *proposal* need a driver change and are not wire changes.
+
+| Fault | Baseline | Best client-side result | Notes |
+|---|---:|---:|---|
+| Activation loss while the client is invalid (fixture phase, activation 810 ms) | 10 ms | 2 ms | BUSY every tick instead of every 20 ms. Worst phase is 20 ms to 2 ms. Cost: 7,124 to 16,574 bytes per run. The floor is one tick: nothing acknowledges activation. |
+| Activation loss while the client is valid (origin shown until next pose) | 10 ms | 2 ms | Repeat the current pose every tick (heartbeat). Cost: 11,954 to 58,994 bytes per run. |
+| Activation between registration and first pose (pipe takes `Added`, then refuses 40 ms) | 40 ms | 40 ms | Sending BUSY before the first pose did not help: the stalled pipe refuses the BUSY too. |
+| Blocked invalidation, 30 ms (soak fixture) | 30 ms | 30 ms | Equal to the blockage. Nothing the client writes can pass a full pipe. |
+| Blocked invalidation, 300 ms | unbounded if the driver holds on EOF; 100 ms if it clears on EOF | 20 ms only if the driver clears on EOF | A 20 ms stall deadline closes the pipe sooner. A driver that holds its last pose after EOF then stays exposed. |
+| Missing acknowledgement (frames accepted by the pipe, dropped by the driver until 830 ms) | 40 ms | 30 ms | BUSY every tick. The client cannot tell a dropped frame from a delivered one, so only repetition helps. Exposure cannot go below the loss interval. |
+| Driver-owned expiry (proposal) | none in protocol 2 | not a client matter | A 8 ms TTL flickers a valid tracker invalid for 260 ms per run with poses every 10 ms, and 0 ms with poses every tick. Heartbeat is a prerequisite for any TTL. |
+| Abrupt client death | unbounded if the driver holds the last pose | 8 ms with a sidecar watchdog (death between frames), unbounded for death mid-frame | See below. |
+| Abrupt driver death, pipe closed | 2 ms for the client to notice | 2 ms | The reader sees EOF on the tick it occurs. The client clears state and renegotiates. |
+| Driver hung, pipe open | client notices after 580 ms | 116 ms | The client notices after the pipe buffer (assumed 4,096 bytes) fills plus the stall deadline. A 20 ms deadline with a pose every tick shortens it. The hung driver's pose is not affected. |
+
+Other measured client death rows: with a driver TTL of 50 ms and poses per batch, 48 ms; with a TTL of 10 ms and poses every tick, 8 ms. A restarted client that adopts and invalidates every known role ends exposure after the restart time (500 ms in the row), so the interval before restart is not bounded by the client. Death with a driver that clears on EOF shows 0 ms at tick resolution, an assumption this repository has not verified.
+
+**Hypotheses tested.**
+- *Invalidate before activate.* Failed in the mock. Without an acknowledgement the client cannot order BUSY before activation, and a stalled pipe refuses the BUSY too. It remains harmless but costs a frame per recovery.
+- *Faster BUSY repeat.* Works for activation loss and dropped frames, bounded below by one tick and by the loss interval. About 2.3 times the bytes.
+- *Pose heartbeat.* Works for origin exposure while valid and is required for a TTL. About 4.9 times the bytes.
+- *Shorter stall deadline.* Only fail-closed if the driver clears on EOF. If it holds, closing the pipe makes a blocked invalidation unbounded. Do not adopt it without evidence of the real driver's EOF behaviour.
+- *Driver-owned TTL and invalid-on-activate.* Bound abrupt client death at the TTL and remove origin exposure. They need driver changes and are a separate proposal.
+- *Sidecar watchdog* (a second process that holds a duplicate of the pipe handle, hears a heartbeat from the main process and sends BUSY when it stops). Bounded at 8 ms when the main process dies between frames. If it dies mid-frame the driver's decoder swallows or rejects the BUSY frames and exposure stays unbounded: protocol 2 has no resynchronisation marker. A killed process tree, power loss or a kernel crash removes the sidecar too. Not implemented outside the mock.
+
+**What the client cannot fix.**
+1. A disconnected, hung or dead real driver. The client can clear its own state and stop publishing. It cannot change what the driver shows. Real EOF handling, pipe buffer size and activation timing are unverified.
+2. Activation loss below one tick, because protocol 2 has no activation acknowledgement.
+3. A blocked pipe: any frame, including an invalidation, waits for the driver to read.
+4. Abrupt death of the whole client process tree with a driver that holds its last pose on EOF. Only a driver-owned expiry or invalid-on-EOF behaviour bounds this.
+
+These results come from a model with assumptions stated above. No driver, SteamVR, named pipe or tracker was involved.
+
 ### Offline lifecycle regressions
 
 Run `.\dev.cmd test --offline --locked --bin SlimePanda bridge::lifecycle` for the in-memory fault simulations in `src/bridge/lifecycle.rs`. The tests use virtual time and decode the output frames. They do not contact SteamVR.
