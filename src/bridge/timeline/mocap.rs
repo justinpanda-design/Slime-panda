@@ -238,5 +238,7 @@ fn cmu_clips_under_packet_faults_match_a_direct_drive() -> Result<()> {
         ran += 1;
     }
     println!("{ran} corpus clips replayed");
+    // Absent corpus: explicit skip. A partial corpus is a setup error, never a pass.
+    assert!(ran == 0 || ran == 2, "partial CMU corpus: {ran}/2 clips present");
     Ok(())
 }
