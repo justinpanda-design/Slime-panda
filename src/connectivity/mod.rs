@@ -6,3 +6,4 @@
 mod channel;
 mod sim;
 mod tests;
+mod timing;

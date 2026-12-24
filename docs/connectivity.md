@@ -114,15 +114,77 @@ accepted datagram.
 7. Cost: 16 to 18 ns per board per tick for the snapshot at 6, 32 and 64 boards, flat.
    Ingest was not timed per packet (the timer would cost more than the call).
 
-### Proposed changes (not applied; this task changes no defaults)
+### Proposed changes (the first row is applied, section 3; the rest are not)
 
 | proposal | evidence | expected effect |
 |---|---|---|
-| Make the post-handshake probe window depend on time as well as count (for example only the first 500 ms) and require 2 consecutive datagrams before taking a far-behind sequence as a new epoch, as the forward jump already does | all 216 stale acceptances and 5 refusals sit in the 32-datagram window; none without reboots | removes most badAcc and badRej; cost is one extra datagram to resynchronise a true reboot that keeps old numbering |
+| **Applied (section 3).** Make the post-handshake probe window depend on time (250 ms) and require 2 consecutive datagrams before taking a far-behind sequence as a new epoch, as the forward jump already does | all 216 stale acceptances and 5 refusals sit in the 32-datagram window; none without reboots | removes most badAcc and badRej; cost is one extra datagram to resynchronise a true reboot that keeps old numbering |
 | Raise `PROBE_JUMP` from 64 or scale it with elapsed time since the handshake | refusals follow a 0.64 s loss burst after a reboot | removes 5 refusals / 4 false disconnect events per 32 boards x 300 s |
-| Add an optional sender timestamp to the stillness tail or use `quiet_ms` to bound sample age | `oldLive%` 0.014 in `hostile` | lets the server mark a stall-released sample as stale; needs firmware support |
+| **Specified (docs/timestamp.md).** Add an optional sender timestamp to the stillness tail and to type-17 rotations | `oldLive%` 0.014 in `hostile` | lets the server mark a stall-released sample as stale; needs firmware support (docs/firmware/timestamp.md) |
 | No change to `STALE` (100 ms) or `TIMEOUT` (1 s) | detection is exact and no profile produced a false disconnect from timing alone | none |
 
 Not modelled: tracker clock timestamps (the board ignores them, so skew only changes the
 send rate, which showed no effect at +/-2%), the server ping echo, multiple sensors per
 board, and the real UDP receive path.
+
+## 3. Time-bounded post-handshake window (production change in `src/tracking.rs`)
+
+Rule before: for the first 32 datagrams after a handshake, a forward jump over 64 was
+refused once, and a datagram more than 16 below the high-water mark reset the mark at once.
+
+Rule now (`PROBE_US`, `REORDER`, `Board::sequence_ok`):
+
+- The window is 250 ms of arrival time after the handshake (at 100 Hz about 25 datagrams,
+  so a little shorter than before at normal rates, and independent of the send rate). A
+  burst loss that ends after 250 ms is no longer judged by the 64 limit, so the refusals
+  after a 0.64 s loss burst cannot happen.
+- Inside the window, a datagram more than 16 behind the mark is refused once and counted as
+  `late`. It is taken as the new epoch only when the next datagram that reaches this rule is
+  ahead of it by at most 16 and none was accepted in between (the `suspect` rule of the
+  forward jump, applied backwards). A lone late datagram no longer moves the mark back.
+- Cost: a reboot that keeps its handshake epoch and restarts the numbering needs one more
+  datagram to resynchronise, and the first datagram of a new epoch is refused when an
+  old-epoch straggler set the mark first. The test
+  `old_epoch_straggler_cannot_poison_the_new_epoch` changed on purpose: seq 0 is now refused
+  and seq 1 accepted.
+
+Tests, written to fail on the old rule (`legacy_probe` is test-only and runs the old rule
+inside the new code, so both can be compared in one binary):
+`lone_late_datagram_in_the_window_is_not_a_new_epoch`,
+`two_close_far_behind_datagrams_are_a_new_epoch` and `probe_window_is_time_bounded` in
+`src/tracking.rs`, and `time_bounded_window_with_confirmation_beats_the_old_rule_on_hostile`
+in `src/connectivity/tests.rs`. The pinning test `stale_acceptance_needs_a_reboot_window`
+now runs the old rule explicitly (it documents the measured baseline, 216 at 32 boards)
+instead of the default board. No other count was pinned.
+
+Rollback: revert the commit "Time-bound the post-handshake sequence window". That restores
+the 32-datagram rule; nothing else depends on it.
+
+### Before and after
+
+```powershell
+.\dev.cmd test --release --offline --locked --bin SlimePanda connectivity::tests::report_profiles -- --ignored --nocapture
+```
+
+prints `old` and `new` rows for all profiles at 6, 32 and 64 boards, same seed.
+
+**Not measured on this PC.** Windows Smart App Control (os error 4551) blocked every newly
+built test executable; it was not bypassed. The `old` rows are the table in section 2
+(unchanged code path, measured when it was written). The `new` rows have to come from GitHub
+CI or a machine without that policy. The regression test compares old and new in the same
+run and fails if false disconnects, refused genuine datagrams, stale-detection time or
+unrecovered counts rise, or if stale acceptances do not fall to a quarter.
+
+Expected from the code, to be checked against that run:
+
+| column | expected |
+|---|---|
+| badAcc | falls in `hostile` (a lone late datagram is refused); profiles without reboots stay as they are |
+| badRej | the 5 forward-jump refusals go to 0; the new cost is one refused datagram per old-epoch straggler that arrives before the new epoch's first one, which the 32-board table does not isolate |
+| falseDisc, stale-det, off-det, recov | unchanged for profiles without reboots (the rule acts only after a handshake); `hostile` may lose its 4 events |
+| ns/bt | unchanged (snapshot path not touched) |
+
+The `new.false_reject <= old.false_reject` assertion is the one most likely to fail on CI:
+if straggler-first reboots are refused more often than the 64-jump refusals removed, the next
+lever is the confirmation tolerance (`REORDER`) or accepting the first datagram after a
+handshake unconditionally. That is a risk, not a measured result.

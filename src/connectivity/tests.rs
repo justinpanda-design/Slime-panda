@@ -70,9 +70,10 @@ fn outages_are_detected_on_the_documented_thresholds() {
 
 #[test]
 fn stale_acceptance_needs_a_reboot_window() {
-    // Measured: the post-handshake window that treats a far-behind sequence as a new epoch is
-    // the only way a late datagram gets accepted; without reboots it all but disappears.
-    let with = run(hostile(), 32, 300, SEED, Board::default);
+    // Measured on the old rule (32 datagrams, a lone far-behind datagram resets the mark): that
+    // window is the only way a late datagram gets accepted; without reboots it all but
+    // disappears. This pins the old rule through `legacy`, so the comparison below stays honest.
+    let with = run(hostile(), 32, 300, SEED, legacy);
     let without = run(
         Profile {
             reboot: Default::default(),
@@ -81,21 +82,97 @@ fn stale_acceptance_needs_a_reboot_window() {
         32,
         300,
         SEED,
-        Board::default,
+        legacy,
     );
     assert!(with.false_accept > 50, "{}", with.false_accept);
     assert!(without.false_accept <= 5, "{}", without.false_accept);
     assert!(without.false_reject == 0 && without.false_disc_events == 0);
 }
 
+/// The pre-change sequence rule, for before/after runs.
+fn legacy() -> Board {
+    let mut b = Board::default();
+    b.legacy_probe = true;
+    b
+}
+
 #[test]
-#[ignore = "prints the per-profile table; run with --release -- --ignored --nocapture"]
-fn report_profiles() {
-    println!("{}", Report::header());
-    for p in profiles() {
-        println!("{}", run(p, 32, 300, SEED, Board::default).row());
+fn time_bounded_window_with_confirmation_beats_the_old_rule_on_hostile() {
+    // The counts are not pinned: the old rule gave 216 stale acceptances and 5 refusals at
+    // 32 boards (docs/connectivity.md). The new rule must remove most acceptances and lose nothing
+    // else. Ratios, so a seed or channel change does not break the test for the wrong reason.
+    for n in [6, 32] {
+        let old = run(hostile(), n, 300, SEED, legacy);
+        let new = run(hostile(), n, 300, SEED, Board::default);
+        assert!(
+            new.false_accept * 4 <= old.false_accept.max(4),
+            "{n}: {} vs {}",
+            new.false_accept,
+            old.false_accept
+        );
+        assert!(new.false_reject <= old.false_reject, "{n}");
+        assert!(new.false_disc_events <= old.false_disc_events, "{n}");
+        assert!(new.false_disc_ticks <= old.false_disc_ticks, "{n}");
+        assert!(new.unrecovered <= old.unrecovered + 1, "{n}");
+        assert!(
+            pct_of(&new.detect_stale_ms) <= pct_of(&old.detect_stale_ms),
+            "{n}"
+        );
     }
-    for n in [6, 64] {
-        println!("{}", run(hostile(), n, 300, SEED, Board::default).row());
+}
+
+fn pct_of(v: &[f64]) -> f64 {
+    v.iter().copied().fold(0., f64::max)
+}
+
+#[test]
+fn sender_stamps_give_jitter_and_sample_age_on_a_clean_channel() {
+    // Odd boards start 60 s before the 32-bit wrap, so this crosses it.
+    let r = run(CLEAN, 6, 120, SEED, Board::default);
+    assert!(r.age_err_ms.len() > 6 * 11_000);
+    let worst = |v: &[f64]| v.iter().copied().fold(0., f64::max);
+    assert!(worst(&r.age_err_ms) < 5., "{}", worst(&r.age_err_ms));
+    assert!(worst(&r.jitter_transit_us) < 3_000.);
+    assert_eq!((r.withheld_ticks, r.old_live_aware_ticks), (0, 0));
+}
+
+#[test]
+fn sample_age_never_serves_more_stale_samples_as_live() {
+    // Not pinned to a count: the stamps only add information, so the aware server must serve
+    // no more old samples as live than the board does, and withhold almost nothing that was
+    // young. Both bounds are unmeasured here (docs/timestamp.md), a regression guard only.
+    for p in [profiles()[2], hostile()] {
+        let r = run(p, 32, 300, SEED, Board::default);
+        assert!(r.old_live_aware_ticks <= r.old_live_ticks, "{}", p.name);
+        assert!(
+            r.false_withheld_ticks * 100 <= r.live_ticks,
+            "{}: {} of {}",
+            p.name,
+            r.false_withheld_ticks,
+            r.live_ticks
+        );
+    }
+}
+
+#[test]
+#[ignore = "prints what sender stamps add; run with --release -- --ignored --nocapture"]
+fn report_timestamps() {
+    println!("{}", Report::timing_header());
+    for n in [6, 32, 64] {
+        for p in profiles() {
+            println!("{}", run(p, n, 300, SEED, Board::default).timing_row());
+        }
+    }
+}
+
+#[test]
+#[ignore = "prints the before/after table; run with --release -- --ignored --nocapture"]
+fn report_profiles() {
+    println!("rule  {}", Report::header());
+    for n in [6, 32, 64] {
+        for p in profiles() {
+            println!("old   {}", run(p, n, 300, SEED, legacy).row());
+            println!("new   {}", run(p, n, 300, SEED, Board::default).row());
+        }
     }
 }

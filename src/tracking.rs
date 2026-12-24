@@ -11,12 +11,17 @@ const GAP: u64 = 50_000;
 /// when the next datagram continues from it, so one corrupt or foreign datagram
 /// cannot lock the board out.
 const JUMP: u64 = 1 << 32;
-/// For the first `PROBE` datagrams after a handshake: the jump limit, and the
+/// For `PROBE_US` after a handshake (arrival clock): the jump limit, and the
 /// backward distance that means a previous-epoch straggler set the mark. The first
 /// datagram itself is unrestricted: a re-handshake may keep the old numbering.
-const PROBE: u32 = 32;
+/// A far-behind sequence is taken as the new epoch only when a second datagram
+/// follows it within `REORDER`, with none accepted in between (docs/connectivity.md).
+const PROBE_US: u64 = 250_000;
 const PROBE_JUMP: u64 = 64;
 const REORDER: u64 = 16;
+/// The pre-change window, kept for the connectivity study's before/after table.
+#[cfg(test)]
+const LEGACY_PROBE: u32 = 32;
 
 /// Liveness rule: a quiet sensor is held while replies prove its board alive.
 ///
@@ -103,7 +108,14 @@ pub struct Board {
     pub last_us: Option<u64>,
     high: Option<u64>,
     suspect: Option<u64>,
-    /// Datagrams accepted since the last handshake, or None before any handshake.
+    /// A far-behind sequence waiting for a second datagram to confirm a new epoch.
+    behind: Option<u64>,
+    /// Arrival time of the last handshake, or None before any handshake.
+    hello_us: Option<u64>,
+    /// Test only: the old rule (32 datagrams, a lone far-behind datagram resets).
+    #[cfg(test)]
+    pub(crate) legacy_probe: bool,
+    #[cfg(test)]
     since_hello: Option<u32>,
     battery: Option<f32>,
     signal: Option<i8>,
@@ -158,13 +170,32 @@ impl Board {
     }
     /// Sequence acceptance against the high-water mark. Counts duplicates, late
     /// arrivals and holes, and returns whether to accept.
-    fn sequence_ok(&mut self, seq: u64, prev: u64) -> bool {
-        let probe = self.since_hello.is_some_and(|n| n < PROBE);
+    fn probing(&self, now: u64) -> bool {
+        #[cfg(test)]
+        if self.legacy_probe {
+            return self.since_hello.is_some_and(|n| n < LEGACY_PROBE);
+        }
+        self.hello_us
+            .is_some_and(|h| now.saturating_sub(h) < PROBE_US)
+    }
+    fn sequence_ok(&mut self, seq: u64, prev: u64, now: u64) -> bool {
+        let probe = self.probing(now);
         if seq <= prev {
             if probe && prev - seq > REORDER {
-                // A straggler from the previous epoch set the mark; this is the new epoch.
-                self.suspect = None;
-                return true;
+                // A straggler from the previous epoch may have set the mark. Take this
+                // as the new epoch only when a second datagram follows it closely.
+                #[cfg(test)]
+                let lone_ok = self.legacy_probe;
+                #[cfg(not(test))]
+                let lone_ok = false;
+                if lone_ok || self.behind.is_some_and(|s| seq > s && seq - s <= REORDER) {
+                    self.suspect = None;
+                    self.behind = None;
+                    return true;
+                }
+                self.behind = Some(seq);
+                self.stats.late += 1;
+                return false;
             }
             if seq == prev {
                 self.stats.duplicate += 1;
@@ -184,6 +215,7 @@ impl Board {
             self.stats.holes = self.stats.holes.saturating_add(jump);
         }
         self.suspect = None;
+        self.behind = None;
         true
     }
     pub fn ingest(&mut self, p: &Packet, meta: &Metadata) -> bool {
@@ -206,20 +238,27 @@ impl Board {
             self.battery = None;
             self.high = None;
             self.suspect = None;
+            self.behind = None;
         }
         let holes_before = self.stats.holes;
         if p.kind != 3
             && let Some(prev) = self.high
-            && !self.sequence_ok(p.seq, prev)
+            && !self.sequence_ok(p.seq, prev, p.us)
         {
             return false;
         }
         let hole = self.stats.holes.saturating_sub(holes_before);
-        self.since_hello = if p.kind == 3 {
-            Some(0)
-        } else {
-            self.since_hello.map(|n| n.saturating_add(1))
-        };
+        if p.kind == 3 {
+            self.hello_us = Some(p.us);
+        }
+        #[cfg(test)]
+        {
+            self.since_hello = if p.kind == 3 {
+                Some(0)
+            } else {
+                self.since_hello.map(|n| n.saturating_add(1))
+            };
+        }
         // The discovery packet uses an override, not the regular counter.
         self.high = (p.kind != 3).then_some(p.seq);
         self.last_us = Some(p.us);
@@ -560,8 +599,10 @@ mod tests {
         b.ingest(&packet(0, 9_000), &m);
         b.ingest(&hello(10_000), &m);
         b.ingest(&packet(10_100, 9_001), &m);
-        assert!(b.ingest(&packet(10_200, 0), &m));
+        // A lone far-behind datagram is held back; the next one confirms the new epoch.
+        assert!(!b.ingest(&packet(10_200, 0), &m));
         assert!(b.ingest(&packet(10_300, 1), &m));
+        assert!(b.ingest(&packet(10_400, 2), &m));
         // Straggler arrives after genuine packets.
         let mut b = Board::default();
         b.ingest(&hello(0), &m);
@@ -569,6 +610,75 @@ mod tests {
         assert!(!b.ingest(&packet(200, 9_001), &m));
         assert!(b.ingest(&packet(300, 1), &m));
         assert_eq!(b.stats.late, 0);
+    }
+    /// A handshake and 40 datagrams (seq 0 to 39) over 40 ms.
+    fn after_hello(legacy: bool) -> Board {
+        let m = Metadata::default();
+        let mut b = Board {
+            legacy_probe: legacy,
+            ..Default::default()
+        };
+        assert!(b.ingest(&hello(0), &m));
+        for i in 0..40 {
+            assert!(b.ingest(&packet(1_000 + i * 1_000, i), &m));
+        }
+        b
+    }
+    #[test]
+    fn lone_late_datagram_in_the_window_is_not_a_new_epoch() {
+        let m = Metadata::default();
+        // Old rule: the late datagram resets the mark backwards (stale acceptance).
+        let mut old = after_hello(true);
+        assert!(old.ingest(&packet(45_000, 4), &m));
+        // New rule: refused and counted late; the stream goes on without a hole.
+        let mut b = after_hello(false);
+        assert!(!b.ingest(&packet(45_000, 4), &m));
+        assert!(b.ingest(&packet(46_000, 40), &m));
+        assert_eq!((b.stats.late, b.stats.holes), (1, 0));
+        // A datagram was accepted in between, so a second straggler is not confirmed.
+        assert!(!b.ingest(&packet(47_000, 5), &m));
+    }
+    #[test]
+    fn two_close_far_behind_datagrams_are_a_new_epoch() {
+        let m = Metadata::default();
+        let mut b = after_hello(false);
+        // The board restarted its numbering without a new handshake.
+        assert!(!b.ingest(&packet(45_000, 0), &m));
+        assert!(b.ingest(&packet(46_000, 2), &m)); // one lost, still confirmed
+        assert!(b.ingest(&packet(47_000, 3), &m));
+        assert_eq!(b.stats.holes, 0);
+        // Too far apart is not confirmation.
+        let mut b = after_hello(false);
+        assert!(!b.ingest(&packet(45_000, 2), &m));
+        assert!(!b.ingest(&packet(46_000, 2 + REORDER + 1), &m));
+    }
+    #[test]
+    fn probe_window_is_time_bounded() {
+        let m = Metadata::default();
+        // Three datagrams after the handshake, then a forward jump of 100. Inside
+        // 250 ms it is held back. After, the ordinary limit applies. The old rule
+        // held it back at any time while fewer than 32 datagrams had arrived.
+        for (at, accepted, legacy) in [
+            (200_000, false, false),
+            (300_000, true, false),
+            (300_000, false, true),
+        ] {
+            let mut b = Board {
+                legacy_probe: legacy,
+                ..Default::default()
+            };
+            b.ingest(&hello(0), &m);
+            for i in 0..3 {
+                assert!(b.ingest(&packet(10_000 * (i + 1), i), &m));
+            }
+            assert_eq!(b.ingest(&packet(at, 103), &m), accepted, "{at} {legacy}");
+        }
+        // After 250 ms a stale datagram is just late, never a new epoch.
+        let mut b = after_hello(false);
+        assert!(b.ingest(&packet(400_000, 41), &m));
+        assert!(!b.ingest(&packet(401_000, 3), &m));
+        assert!(!b.ingest(&packet(402_000, 4), &m));
+        assert_eq!(b.stats.late, 2);
     }
     #[test]
     fn stall_and_ordering() {
