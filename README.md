@@ -14,6 +14,21 @@ Independent Windows prototype. Receives SlimeVR tracker data, solves an 18-joint
 
 **Upgrading from SlimeVR Next:** Build `SlimePanda.exe` and update any shortcuts or scripts. The existing checkout and private state directory retain their original names. Opening an unversioned registry creates a backup and migrates it in place. Old SVN1 recordings remain readable. New SVN2 recordings require this build or later.
 
+## Test Wi-Fi trackers with the dashboard
+
+Run `.\target\release\SlimePanda.exe dashboard` to open the local control
+panel. Close SlimeVR Server first. On a trusted private LAN, confirm the
+network and click **Start server**. Turn on configured trackers one at a
+time and check the sensor rows. The dashboard refreshes once per second.
+
+Click **Stop server** to assign body roles in the last readings table.
+Assignments save to the same registry as the CLI. Select **Start with 3D**
+and **Open 3D viewer** for [neutral calibration](docs/solver.md). Keep the
+dashboard open while testing; refreshing or closing it requests a stop.
+Two minutes without a dashboard connection also stops the server.
+Use `dashboard --local-only --state target/panel-test` to test locally
+with a separate registry. The dashboard cannot provision Wi-Fi or drive SteamVR.
+
 ## See the skeleton
 
 The [Windows desktop prototype](docs/desktop.md) opens synthetic SVN3 sessions, including built-in six- and eight-board examples. It starts paused. The HTML viewer below works independently of the desktop build.

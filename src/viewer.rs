@@ -85,12 +85,12 @@ $('result').textContent='Diagnostics passed';
     Ok(())
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 #[group(id = "ViewerOptions")]
 pub struct Options {
     /// Local 3D viewer HTTP port, e.g. 8787
     #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]
-    viewer: Option<u16>,
+    pub(crate) viewer: Option<u16>,
     /// Send solved JSON frames to this loopback UDP port
     #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]
     skeleton: Option<u16>,
@@ -120,23 +120,7 @@ fn respond(
     page: &str,
     latest: &Mutex<Vec<u8>>,
 ) -> std::io::Result<()> {
-    s.set_nonblocking(false)?;
-    s.set_read_timeout(Some(Duration::from_millis(100)))?;
-    s.set_write_timeout(Some(Duration::from_millis(100)))?;
-    let mut head = [0; 4096];
-    let mut n = 0;
-    while n < head.len() && !head[..n].windows(4).any(|b| b == b"\r\n\r\n") {
-        let count = s.read(&mut head[n..])?;
-        if count == 0 {
-            return Ok(());
-        }
-        n += count;
-    }
-    let request = String::from_utf8_lossy(&head[..n]);
-    let host = format!("Host: 127.0.0.1:{port}");
-    if !request.lines().any(|l| l.eq_ignore_ascii_case(&host)) {
-        return Ok(());
-    }
+    let request = read_request(&mut s, port)?;
     let data;
     let (mime, body) = if request.starts_with("GET / HTTP/") {
         ("text/html; charset=utf-8", page.as_bytes())
@@ -148,6 +132,34 @@ fn respond(
             b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
         );
     };
+    reply(&mut s, mime, body)
+}
+
+pub(crate) fn read_request(s: &mut TcpStream, port: u16) -> std::io::Result<String> {
+    s.set_nonblocking(false)?;
+    s.set_read_timeout(Some(Duration::from_millis(100)))?;
+    s.set_write_timeout(Some(Duration::from_millis(100)))?;
+    let mut head = [0; 4096];
+    let mut n = 0;
+    while n < head.len() && !head[..n].windows(4).any(|b| b == b"\r\n\r\n") {
+        let count = s.read(&mut head[n..])?;
+        if count == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        n += count;
+    }
+    let request = String::from_utf8_lossy(&head[..n]);
+    let host = format!("Host: 127.0.0.1:{port}");
+    let Some((headers, _)) = request.split_once("\r\n\r\n") else {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
+    if !headers.lines().any(|l| l.eq_ignore_ascii_case(&host)) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(headers.to_owned())
+}
+
+pub(crate) fn reply(s: &mut TcpStream, mime: &str, body: &[u8]) -> std::io::Result<()> {
     write!(
         s,
         "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\n\r\n",
