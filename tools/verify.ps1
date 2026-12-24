@@ -160,7 +160,7 @@ $steps = New-Object System.Collections.ArrayList
 $tests = New-Object System.Collections.ArrayList
 function Add-Step([string]$Name, [string[]]$CargoArgs, [string]$Profile) {
     $log = Join-Path $logs ($Name + '.log')
-    $r = Invoke-Native 'cmd.exe' (@('/d', '/c', 'dev.cmd') + $CargoArgs) $log
+    $r = Invoke-Native 'cmd.exe' (@('/d', '/c', (Join-Path $root 'dev.cmd')) + $CargoArgs + @('2>&1')) $log
     $text = $r.stdout + $r.stderr
     $status = if ($r.exit -eq 0) { 'passed' } elseif (Test-Blocked $text) { 'blocked' } else { 'failed' }
     if ($Profile) {
