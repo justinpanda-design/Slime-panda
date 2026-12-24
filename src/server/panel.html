@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slime Panda · Tracker dashboard</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1017;color:#edf4fc;font:15px/1.5 "Segoe UI",sans-serif;color-scheme:dark}
+main{max-width:1130px;margin:auto;padding:32px 4vw}
+header,.row,.buttons{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:-.6px}h2{font-size:18px}
+small,p,label,th{color:#a8bbcf}small,th{font-size:13px}
+section,.metric{border:1px solid #293545;background:#131c27;border-radius:16px}
+section{margin-top:20px;padding:22px}
+.light{color:#64e6c1}
+#status{background:#202e3d;border-radius:25px;padding:6px 15px;font-weight:600}
+#status:before{content:"●";margin-right:8px}
+.buttons{gap:10px}
+button,a,select{font:inherit;font-weight:600;background:#243447;color:#eff6ff;border:1px solid #384c62;border-radius:9px;padding:10px 16px;text-decoration:none;cursor:pointer}
+button:hover,a:hover,select:hover{filter:brightness(1.18)}
+button:disabled,select:disabled{opacity:.55;cursor:default}
+#start{background:#61e6bd;color:#072d27;border-color:transparent}
+#stop{color:#ffb6b6;background:#432532;border-color:#704353}
+input{accent-color:#64e6c1;width:17px;height:17px;vertical-align:middle;margin:0 8px 2px 0}
+label{display:block;margin-top:16px}
+[hidden]{display:none!important}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+.metric{padding:15px 20px}
+strong{display:block;font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+#error{color:#ffb3a7;margin-top:14px}
+#hint{margin-top:6px}
+#empty{text-align:center;padding:32px 0;color:#a8bbcf}
+#empty svg{display:block;margin:0 auto 12px}
+.scroll{overflow:auto}
+table{margin-top:16px;border-collapse:collapse;width:100%;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums}
+td,th{border-top:1px solid #293545;padding:12px 10px 12px 0}
+select{font-size:14px;padding:6px}
+details{margin:18px 4px;color:#a8bbcf}summary{cursor:pointer;color:#d2e0ed}
+@media(max-width:750px){.metrics{grid-template-columns:repeat(2,1fr)}section{padding:15px}main{padding-top:16px}}
+</style>
+<main>
+<header>
+ <div class="row">
+ <svg width="52" height="52" viewBox="0 0 52 52" aria-hidden="true">
+ <rect width="52" height="52" rx="15" fill="#61e6bd"/>
+ <g fill="#12212b"><circle cx="13" cy="14" r="7"/><circle cx="39" cy="14" r="7"/></g>
+ <rect x="7" y="11" width="38" height="32" rx="16" fill="#f0fffa"/>
+ <g fill="#12212b"><ellipse cx="17" cy="26" rx="5" ry="7" transform="rotate(30 17 26)"/><ellipse cx="35" cy="26" rx="5" ry="7" transform="rotate(-30 35 26)"/><path d="M22 32Q26 30 30 32Q26 40 22 32"/></g>
+ <g fill="white"><circle cx="18" cy="24" r="1.6"/><circle cx="34" cy="24" r="1.6"/></g></svg>
+ <div><h1>Slime Panda</h1><small>Tracker dashboard</small></div>
+ </div>
+ <span id="status" role="status">Connecting…</span>
+</header>
+<section>
+ <div class="row">
+ <div><h2 id="network">Wi-Fi tracker server</h2><p id="address">UDP 6969 · Close SlimeVR Server first.</p></div>
+ <div class="buttons">
+ <button id="start" disabled>▶ Start server</button>
+ <button id="view" hidden>Start with 3D</button>
+ <a id="open" href="http://127.0.0.1:8787/" target="_blank" rel="noopener" hidden>Open 3D viewer ↗</a>
+ <button id="stop" hidden>■ Stop server</button>
+ </div>
+ </div>
+ <label id="confirm"><input type="checkbox" id="trust">I'm on a trusted private network. Allow tracker discovery on all network interfaces.</label>
+ <p id="error" role="alert"></p>
+</section>
+<div class="metrics">
+ <div class="metric"><small>Boards online</small><strong id="boards">—</strong></div>
+ <div class="metric"><small>Live sensors</small><strong class="light" id="live">—</strong></div>
+ <div class="metric"><small>Server rate</small><strong id="rate">—</strong></div>
+ <div class="metric"><small>Malformed packets</small><strong id="bad">—</strong></div>
+</div>
+<section>
+ <div class="row"><h2>Trackers</h2><small id="time"></small></div>
+ <p id="hint">Start the server, then turn on one tracker at a time.</p>
+ <div id="empty">
+ <svg width="54" height="54" viewBox="0 0 54 54" fill="none" stroke="#65839e" stroke-width="3" stroke-linecap="round">
+ <path d="M6 21Q27 3 48 21M13 29Q27 17 41 29M20 37Q27 31 34 37"/><circle cx="27" cy="44" r="2"/></svg>
+ <span id="message">No readings yet</span></div>
+ <div class="scroll"><table hidden id="table">
+ <thead><tr><th>Board : sensor</th><th>State</th><th>Body role</th><th>Battery</th><th>Signal</th><th>Rate</th><th>Age</th><th>Round trip</th></tr></thead>
+ <tbody id="rows"></tbody></table></div>
+</section>
+<details><summary>How to test your trackers</summary>
+<ol>
+<li>Use trackers already configured for the same local network as this PC. Close the official server. Only enable discovery on a trusted private network.</li>
+<li>Start the server, then power on each tracker separately. Watch for its board number and sensor rate. If nothing appears, check Wi-Fi, network isolation, and private-network firewall access for UDP 6969.</li>
+<li>Stop the server and select a body role for each sensor. Changes save automatically. Clear a role before moving it to a different sensor.</li>
+<li>Choose Start with 3D, then Open 3D viewer. Stand upright with feet parallel and arms at your sides until calibration completes. If needed, restart the trackers to reconnect.</li>
+<li>Keep this dashboard open while testing. Stop the server before returning to SlimeVR. SteamVR output is unavailable.</li>
+</ol></details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let current, busy=false, lastRows='';
+const fmt=(n,units,div=1)=>n==null?'—':Math.round(n/div)+units;
+function controls(){
+ const disabled=busy || !current || (!current.local && !$('trust').checked);
+ $('start').disabled=$('view').disabled=disabled;
+ $('stop').disabled=busy;
+}
+function render(data){
+ current=data;
+ const {running,local,server:s,roles,choices,viewer,error}=data;
+ const boards=s?.boards||[], online=boards.filter(b=>b.online);
+ $('error').textContent=error;
+ $('status').textContent=running?(s?'Listening':'Starting…'):'Stopped';
+ $('status').className=running?'light':'';
+ $('confirm').hidden=local||running;
+ $('network').textContent=local?'Local test · This PC only':'Wi-Fi tracker server';
+ $('address').textContent=running?'UDP 6969 · '+(local?'Loopback':'All interfaces'):'UDP 6969 · Close SlimeVR Server first.';
+ $('start').hidden=running;
+ $('view').hidden=running||!Object.keys(roles).length;
+ $('open').hidden=!(running&&viewer&&s);
+ $('stop').hidden=!running;
+ $('boards').textContent=running&&s?online.length:'—';
+ $('live').textContent=running&&s?online.flatMap(b=>b.poses).filter(p=>p.status==='live').length:'—';
+ $('rate').textContent=running&&s?fmt(s.tick_hz,' Hz'):'—';
+ $('bad').textContent=running&&s?s.malformed:'—';
+ $('time').textContent=s?(running?'Elapsed ':'Last session · ')+Math.floor(s.elapsed_us/1e6)+' s':'';
+ $('hint').textContent=running?(boards.length?'Stop the server to edit body roles.':'Turn on a tracker connected to your network.'):
+   boards.length?'Last readings · Choose body roles below. Changes save automatically.':'Start the server, then turn on one tracker at a time.';
+ $('message').textContent=running?'Waiting for tracker handshakes…':'No readings yet';
+ $('empty').hidden=!!boards.length;
+ $('table').hidden=!boards.length;
+ const key=JSON.stringify([running,s,roles,error]);
+ if(key===lastRows)return;
+ lastRows=key;
+ $('rows').replaceChildren();
+ for(const b of boards)for(const p of b.poses.length?b.poses:[null]){
+   const row=$('rows').insertRow();
+   const cell=text=>{const c=row.insertCell();c.textContent=text;return c};
+   const id=b.board+':'+(p?.sensor??'—');
+   cell(id);
+   const state=!b.online?'offline':p?.status||'connected';
+   cell(state).className=running&&state==='live'?'light':'';
+   const role=roles[id];
+   if(running||!p)cell(role?.replaceAll('_',' ')||'—');
+   else{
+     const list=document.createElement('select');
+     list.setAttribute('aria-label','Role for '+id);
+     list.add(new Option('Unassigned','-'));
+     for(const r of new Set([...choices,...(role?[role]:[])])){
+       const option=new Option(r.replaceAll('_',' '),r);
+       option.disabled=r!==role&&Object.values(roles).includes(r);
+       list.add(option);
+     }
+     list.value=role||'-';
+     list.onchange=()=>{lastRows='';request(`/assign/${b.board}/${p.sensor}/${list.value}`)};
+     cell('').append(list);
+   }
+   cell(fmt(b.battery_pct,'%'));cell(fmt(b.rssi_dbm,' dBm'));cell(fmt(p?.hz,' Hz'));
+   cell(fmt(p?.age_us,' ms',1000));cell(fmt(b.rtt_us,' ms',1000));
+ }
+}
+async function request(path){
+ if(busy)return;
+ busy=true;
+ if(path!='/status')controls();
+ try{
+   const res=await fetch(path,{method:'POST',headers:{'X-Panda':'panel'},signal:AbortSignal.timeout(5000)});
+   render(await res.json());
+ }catch{
+   current=null;
+   $('status').textContent='Disconnected';
+   $('status').className='';
+   $('error').textContent='Dashboard disconnected. Readings are frozen. Reopen Slime Panda if this persists.';
+ }finally{busy=false;controls()}
+}
+$('trust').onchange=controls;
+for(const name of ['start','stop','view'])$(name).onclick=()=>request('/'+name);
+window.addEventListener('pagehide',()=>fetch('/stop',{method:'POST',headers:{'X-Panda':'panel'},keepalive:true}));
+request('/status');
+setInterval(()=>request('/status'),1000);
+</script>
+</html>

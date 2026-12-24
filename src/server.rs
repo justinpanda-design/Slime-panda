@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+pub mod panel;
 mod profile;
 mod shutdown;
 #[cfg(test)]
@@ -285,6 +286,10 @@ fn display(d: Dashboard, roles: &BTreeMap<String, String>, json: bool) {
 }
 
 pub fn run(opts: Options) -> Result<()> {
+    serve(opts, None)
+}
+
+fn serve(opts: Options, panel: Option<&panel::Monitor>) -> Result<()> {
     let interrupt = shutdown::Interrupt::install()?;
     let socket = UdpSocket::bind(opts.bind)
         .context("UDP bind failed; check the official server is closed")?;
@@ -349,7 +354,11 @@ pub fn run(opts: Options) -> Result<()> {
         let (dash, view) = mpsc::sync_channel(DASHBOARD_CAPACITY);
         let ui = scope.spawn(move || {
             for d in view {
-                display(d, roles, opts.json);
+                if let Some(monitor) = panel {
+                    *monitor.latest.lock().unwrap() = Some(d);
+                } else {
+                    display(d, roles, opts.json);
+                }
             }
             Ok(())
         });
@@ -371,6 +380,7 @@ pub fn run(opts: Options) -> Result<()> {
             deadline = (us / TICK + 1) * TICK;
             ticks += 1;
             let done = opts.seconds.is_some_and(|s| us >= u64::from(s) * 1_000_000)
+                || panel.is_some_and(|m| m.stop.load(Ordering::Relaxed))
                 || interrupt.requested()
                 || net.is_finished()
                 || writer.is_finished()

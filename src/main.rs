@@ -45,6 +45,8 @@ fn command_groups_are_unique() {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open the local graphical tracker dashboard
+    Dashboard(server::panel::Settings),
     /// Stream validated offline snapshots for the Windows desktop client
     DesktopReplay {
         /// Local synthetic SVN3 file; omit for the built-in example
@@ -311,6 +313,7 @@ fn benchmark(runs: u32, mut run: impl FnMut() -> Result<()>) -> Result<serde_jso
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Dashboard(settings) => server::panel::open(settings)?,
         Command::DesktopReplay { input, feet } => {
             bridge::timeline::desktop(input.as_deref(), feet)?
         }
