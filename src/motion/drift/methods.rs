@@ -9,13 +9,13 @@ pub(super) const THIGH: [usize; 2] = [1, 2];
 pub(super) const SHIN: [usize; 2] = [3, 4];
 
 pub(super) trait Method {
-    fn step(&mut self, meas: &Pose) -> [f64; N];
+    fn step(&mut self, meas: &Pose, head: f64) -> [f64; N];
 }
 
 /// Current behaviour: no yaw correction.
 pub(super) struct NoCorrection;
 impl Method for NoCorrection {
-    fn step(&mut self, _: &Pose) -> [f64; N] {
+    fn step(&mut self, _: &Pose, _: f64) -> [f64; N] {
         [0.; N]
     }
 }
@@ -112,7 +112,7 @@ impl HingeKalman {
 }
 
 impl Method for HingeKalman {
-    fn step(&mut self, m: &Pose) -> [f64; N] {
+    fn step(&mut self, m: &Pose, _: f64) -> [f64; N] {
         let mut c = [0.; N];
         for s in 0..2 {
             self.kf[s].predict(self.dt);
@@ -138,16 +138,28 @@ impl Method for HingeKalman {
 /// (b) ZUPT-like: while a tracker's own orientation is still, its measured
 /// yaw rate is drift. Bias is estimated per tracker and integrated through
 /// motion. Stillness uses 0.5 s smoothed-orientation increments.
+///
+/// With `whole` set (experiment "zupt_wb"), a window only counts when every
+/// body tracker AND the head anchor are still at once, and the head's own yaw
+/// rate over the window is subtracted from each tracker's rate. A slow
+/// deliberate twist moves the head too, so the window is rejected.
 pub(super) struct StillBias {
     dt: f64,
     tick: u64,
     hop: u64,
+    whole: bool,
     smooth: [Q; N],
     snaps: VecDeque<[Q; N]>,
+    head_smooth: f64,
+    head_snaps: VecDeque<f64>,
     bias: [f64; N],
     seen: [u32; N],
     c: [f64; N],
 }
+
+/// Head-anchor yaw change per 0.5 s hop above which the whole body is not
+/// still (0.08 deg/s). A 0.15 deg/s twist moves 0.075 deg per hop and is rejected.
+const HEAD_STILL: f64 = 0.04;
 
 impl StillBias {
     pub fn new(dt: f64) -> Self {
@@ -155,17 +167,26 @@ impl StillBias {
             dt,
             tick: 0,
             hop: hop(0.5, dt),
+            whole: false,
             smooth: [Q::IDENTITY; N],
             snaps: VecDeque::new(),
+            head_smooth: 0.,
+            head_snaps: VecDeque::new(),
             bias: [0.; N],
             seen: [0; N],
             c: [0.; N],
         }
     }
+    pub fn whole_body(dt: f64) -> Self {
+        Self {
+            whole: true,
+            ..Self::new(dt)
+        }
+    }
 }
 
 impl Method for StillBias {
-    fn step(&mut self, m: &Pose) -> [f64; N] {
+    fn step(&mut self, m: &Pose, head: f64) -> [f64; N] {
         let alpha = 1. - (-self.dt / 0.5).exp();
         for i in 0..N {
             self.smooth[i] = if self.tick == 0 {
@@ -176,27 +197,48 @@ impl Method for StillBias {
                     .normalize()
             };
         }
+        if self.tick == 0 {
+            self.head_smooth = head;
+        } else {
+            self.head_smooth += alpha * wrap(head - self.head_smooth);
+        }
         if self.tick.is_multiple_of(self.hop) {
             self.snaps.push_back(self.smooth);
+            self.head_snaps.push_back(self.head_smooth);
             if self.snaps.len() > 5 {
                 self.snaps.pop_front();
+                self.head_snaps.pop_front();
             }
             if self.snaps.len() == 5 {
+                let span = 4. * self.hop as f64 * self.dt;
+                let mut still = [true; N];
+                let mut rate = [0.; N];
                 for i in 0..N {
-                    let mut still = true;
                     let mut total = 0.;
                     for k in 1..5 {
                         let (a, b) = (self.snaps[k - 1][i], self.snaps[k][i]);
                         let w = (nearest(b, a) * a.conjugate()).to_scaled_axis();
-                        still &= V::new(w.x, 0., w.z).length() <= 0.10_f64.to_radians()
+                        still[i] &= V::new(w.x, 0., w.z).length() <= 0.10_f64.to_radians()
                             && w.y.abs() <= 0.15_f64.to_radians();
                         total += w.y;
                     }
-                    if still {
-                        let rate = total / (4. * self.hop as f64 * self.dt);
+                    rate[i] = total / span;
+                }
+                let mut head_rate = 0.;
+                if self.whole {
+                    let mut all = still.iter().all(|&s| s);
+                    for k in 1..5 {
+                        let d = wrap(self.head_snaps[k] - self.head_snaps[k - 1]);
+                        all &= d.abs() <= HEAD_STILL.to_radians();
+                        head_rate += d / span;
+                    }
+                    still = [all; N];
+                }
+                for i in 0..N {
+                    if still[i] {
                         self.seen[i] += 1;
                         let gain = (1. / f64::from(self.seen[i])).max(0.05);
-                        self.bias[i] += gain * (rate - self.bias[i]);
+                        self.bias[i] += gain * (rate[i] - head_rate - self.bias[i]);
                     }
                 }
             }
@@ -293,7 +335,7 @@ impl GaitConsensus {
 }
 
 impl Method for GaitConsensus {
-    fn step(&mut self, m: &Pose) -> [f64; N] {
+    fn step(&mut self, m: &Pose, _: f64) -> [f64; N] {
         let mut v = [(0., 0.); 4];
         for (k, i) in [1usize, 2, 3, 4].into_iter().enumerate() {
             let d = m[i] * V::NEG_Y;
@@ -352,7 +394,7 @@ fn residual(rows: &VecDeque<(V, V, V)>, offset: f64) -> f64 {
 }
 
 impl Method for HingeRate {
-    fn step(&mut self, m: &Pose) -> [f64; N] {
+    fn step(&mut self, m: &Pose, _: f64) -> [f64; N] {
         let span = self.hop as f64 * self.dt;
         for s in 0..2 {
             self.kf[s].predict(self.dt);
@@ -422,7 +464,71 @@ impl HingeRate {
     }
 }
 
-pub(super) const NAMES: [&str; 5] = ["none", "hinge", "zupt", "gait", "rate"];
+/// Knee-only correction limits (experiment "knee_cap"): at most 2 deg/s of
+/// change in the applied correction and 10 deg in total.
+const KNEE_SLEW: f64 = 2.;
+const KNEE_CAP: f64 = 10.;
+
+/// Move `applied` toward `target` by at most `KNEE_SLEW` deg/s, within the cap.
+pub(super) fn limit(applied: f64, target: f64, dt: f64) -> f64 {
+    let cap = KNEE_CAP.to_radians();
+    let step = KNEE_SLEW.to_radians() * dt;
+    (applied + (target - applied).clamp(-step, step)).clamp(-cap, cap)
+}
+
+/// (e) Rate-domain hinge correction for the knee-relative angle only: the
+/// shin is moved, scaled by a confidence in [0, 1] that grows as the filter's
+/// offset variance shrinks, slew-limited and capped.
+pub(super) struct KneeCap {
+    inner: HingeRate,
+    applied: [f64; 2],
+    dt: f64,
+}
+
+impl KneeCap {
+    pub fn new(dt: f64) -> Self {
+        Self {
+            inner: HingeRate::new(dt),
+            applied: [0.; 2],
+            dt,
+        }
+    }
+    /// 1 / (1 + (sigma / 2 deg)^2) of the Kalman offset; 0 before any update.
+    pub fn confidence(&self, leg: usize) -> f64 {
+        let kf = &self.inner.kf[leg];
+        if kf.updates == 0 {
+            return 0.;
+        }
+        1. / (1. + kf.p[0][0] / 2_f64.to_radians().powi(2))
+    }
+}
+
+impl Method for KneeCap {
+    fn step(&mut self, m: &Pose, head: f64) -> [f64; N] {
+        let raw = self.inner.step(m, head);
+        let mut c = [0.; N];
+        for s in 0..2 {
+            let target = self.confidence(s) * raw[SHIN[s]];
+            self.applied[s] = limit(self.applied[s], target, self.dt);
+            c[SHIN[s]] = self.applied[s];
+        }
+        c
+    }
+}
+
+/// (f) Whole-body zupt plus capped knee correction, summed.
+pub(super) struct Combo(StillBias, KneeCap);
+
+impl Method for Combo {
+    fn step(&mut self, m: &Pose, head: f64) -> [f64; N] {
+        let (a, b) = (self.0.step(m, head), self.1.step(m, head));
+        std::array::from_fn(|i| a[i] + b[i])
+    }
+}
+
+pub(super) const NAMES: [&str; 8] = [
+    "none", "hinge", "zupt", "gait", "rate", "zupt_wb", "knee_cap", "combo",
+];
 
 pub(super) fn make(name: &str, dt: f64) -> Box<dyn Method> {
     match name {
@@ -431,6 +537,9 @@ pub(super) fn make(name: &str, dt: f64) -> Box<dyn Method> {
         "zupt" => Box::new(StillBias::new(dt)),
         "gait" => Box::new(GaitConsensus::new(dt)),
         "rate" => Box::new(HingeRate::new(dt)),
+        "zupt_wb" => Box::new(StillBias::whole_body(dt)),
+        "knee_cap" => Box::new(KneeCap::new(dt)),
+        "combo" => Box::new(Combo(StillBias::whole_body(dt), KneeCap::new(dt))),
         _ => panic!("unknown method {name}"),
     }
 }

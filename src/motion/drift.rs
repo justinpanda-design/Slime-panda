@@ -37,10 +37,15 @@ fn evaluate(run: &Run, method: &str, zero_drift: bool, noise: u64) -> Series {
     let mut rng = Rng::new(noise);
     let mut e = Vec::with_capacity(run.truth.len());
     let none = [0.; N];
+    let mut head_rng = Rng::new(noise ^ 0x4EAD);
     for k in 0..run.truth.len() {
         let drift = if zero_drift { none } else { run.drift[k] };
         let measured = world::measure(&run.truth[k], &drift, &mut rng);
-        let c = m.step(&measured);
+        // Simulated HMD yaw: pelvis heading plus its own drift and 0.02 deg noise.
+        let head_drift = if zero_drift { 0. } else { run.head[k] };
+        let head =
+            yaw(run.truth[k][0] * V::NEG_Z) + head_drift + head_rng.gauss() * 0.02_f64.to_radians();
+        let c = m.step(&measured, wrap(head));
         e.push(std::array::from_fn(|i| wrap(drift[i] + c[i])));
     }
     Series { e, dt: run.dt }
@@ -331,6 +336,7 @@ fn synthetic(name: &str, seed: u64) -> Run {
         dt: DT,
         truth,
         drift,
+        head: world::head_drift(seed, ticks, DT),
     }
 }
 
@@ -349,10 +355,12 @@ fn broad(name: &str, seed: u64, traces: &Traces) -> Run {
         }
     });
     let drift = traces.drift(seed, truth.len(), DT, scale);
+    let head = world::head_drift(seed, truth.len(), DT);
     Run {
         dt: DT,
         truth,
         drift,
+        head,
     }
 }
 
@@ -457,7 +465,7 @@ mod tests {
         let mut c = [0.; N];
         for k in 0..12_000 {
             let q = Q::from_rotation_y(rate * k as f64 * DT);
-            c = m.step(&[q; N]);
+            c = m.step(&[q; N], 0.);
         }
         // After 120 s the accumulated correction cancels almost all drift.
         let drift = rate * 120.;
@@ -469,12 +477,47 @@ mod tests {
         let mut moving = methods::StillBias::new(DT);
         let mut c = [0.; N];
         for k in 0..6_000 {
-            c = moving.step(&[Q::from_rotation_y(2_f64.to_radians() * k as f64 * DT); N]);
+            c = moving.step(
+                &[Q::from_rotation_y(2_f64.to_radians() * k as f64 * DT); N],
+                0.,
+            );
         }
         assert!(
             c.iter().all(|x| x.abs() < 1e-9),
             "a 2 deg/s turn is not still"
         );
+    }
+
+    #[test]
+    fn knee_correction_is_slew_limited_and_capped() {
+        let mut a = 0.;
+        for _ in 0..100 {
+            a = methods::limit(a, 1., DT); // 1 s at 2 deg/s
+        }
+        assert!((a - 2_f64.to_radians()).abs() < 1e-9);
+        for _ in 0..100_000 {
+            a = methods::limit(a, -1., DT);
+        }
+        assert!((a + 10_f64.to_radians()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn whole_body_zupt_rejects_slow_twist_the_head_sees() {
+        let run = |head_rate: f64| {
+            let mut m = methods::StillBias::whole_body(DT);
+            let mut c = [0.; N];
+            for k in 0..6_000 {
+                let t = k as f64 * DT;
+                // Tracker drift 0.08 deg/s; the head turns at `head_rate` deg/s.
+                let q = Q::from_rotation_y((0.08_f64 + head_rate).to_radians() * t);
+                c = m.step(&[q; N], head_rate.to_radians() * t);
+            }
+            c
+        };
+        // Head still: the drift is removed relative to the head.
+        assert!(run(0.)[1].abs() > 1_f64.to_radians());
+        // Head turning at 0.15 deg/s: no window counts, nothing is corrected.
+        assert!(run(0.15).iter().all(|x| x.abs() < 1e-12));
     }
 
     #[test]
@@ -513,7 +556,7 @@ mod tests {
             assert!(get(trap, "gait").harm_max > 10.);
         }
         assert!(
-            NAMES[1..].iter().all(|m| !dominates(&all, m)),
+            NAMES[1..5].iter().all(|m| !dominates(&all, m)),
             "a method now dominates: re-evaluate the promotion decision in docs/drift.md"
         );
     }
@@ -562,7 +605,13 @@ mod tests {
         assert_eq!(frames, 66_225, "CMU corpus changed");
         let run = |truth: Vec<Pose>, seed: u64, scale: f64| {
             let drift = world::synthetic_drift(&mut Rng::new(seed), truth.len(), dt, scale);
-            Run { dt, truth, drift }
+            let head = world::head_drift(seed, truth.len(), dt);
+            Run {
+                dt,
+                truth,
+                drift,
+                head,
+            }
         };
         let session = world::join(&clips);
         println!(
@@ -582,7 +631,7 @@ mod tests {
             .collect();
         all.extend(rows("cmu_clips_x3", &single, 4000));
         report(&all);
-        assert!(NAMES[1..].iter().all(|m| !dominates(&all, m)));
+        assert!(NAMES[1..5].iter().all(|m| !dominates(&all, m)));
         assert!(find(&all, "cmu_session", "gait").harm_max > 10.);
     }
 }

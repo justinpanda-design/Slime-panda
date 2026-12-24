@@ -302,6 +302,47 @@ diagnostic before it is applied. That combination is untested here. Gait
 consensus should not be pursued without an independent cue that separates a
 rotated torso from a drifting pelvis.
 
+## Combination experiment (zupt_wb, knee_cap, combo): implemented, NOT yet measured
+
+Three methods were added to the harness, using the pre-declared parameters
+below (no tuning):
+
+- **zupt_wb:** zupt where a window counts only if all five body trackers and
+  the head anchor are still at once. Head stillness is a smoothed (0.5 s)
+  head yaw change of at most 0.04 deg per 0.5 s hop (0.08 deg/s), so a
+  0.15 deg/s deliberate twist, which moves the head too, is rejected. The
+  head's yaw rate over the window is subtracted from each tracker's rate.
+- **knee_cap:** the rate-domain hinge filter (d), applied to the shin only,
+  multiplied by a confidence `1 / (1 + P / (2 deg)^2)` (P is the Kalman offset
+  variance, 0 before the first update), slew-limited to 2 deg/s and capped at
+  10 deg total.
+- **combo:** zupt_wb and knee_cap corrections summed.
+
+**Head anchor assumption.** The harness had none. Each run now carries a
+simulated HMD yaw: truth is the pelvis heading (the person turns as one, so
+the head follows a twist and a pivot), plus its own drift of 0.005 deg/s
+(random sign, 0.0005 deg/s/sqrt(s) rate walk) and 0.02 deg white noise. It
+uses separate random streams, so the tracker drift, tracker noise and the
+tables above are unchanged. A real head can turn independently of the
+pelvis; that case is not modelled.
+
+**Status: no results.** The test executable was blocked by Smart App Control
+on the development PC (os error 4551, "An Application Control policy has
+blocked this file"), so none of the scenarios (synthetic, BROAD x0.3/x1, CMU
+session, 49 clips x3) ran for the new methods. The code builds, `fmt --all
+--check` and `clippy -D warnings` pass, and CI will run the tests. The
+promotion rule (`dominates`) is unchanged and applies to the new names; the
+assertions that "nothing dominates" cover only the original four methods plus
+`none` (`NAMES[1..5]`) until the new rows are measured. **No flag was added
+and nothing is promoted.** Run the reproduce commands above and read the
+`dominates zupt_wb / knee_cap / combo` lines; add an opt-in flag only if one
+is `true` with no tail regression.
+
+Expected, from construction and not measured: zupt_wb behaves like zupt on
+stand, pivot and seated rows and should fall silent on slow_twist; knee_cap
+cannot change a drift above 10 deg and will probably keep the flexion-coupled
+twist bias (about 1 deg) seen for `rate`, which would fail the 1 deg harm
+limit.
 ## Limits
 
 - Drift is pure yaw, additive in world frame; real fusion also leaks tilt
