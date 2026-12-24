@@ -373,3 +373,9 @@ GitHub Actions run [Study #3](https://github.com/justinpanda-design/Slime-panda/
 
 The zupt_wb rule now lives in production code and the drift harness calls it, so the measured results above are unchanged. It is **off by default** and not wired into the server. To enable, build it with `motion::stillbias::StillBias::opt_in(dt, true)` and call `step(&quaternions, head_yaw)` each tick; the result is the per-tracker yaw correction `Ry(c) * measured`. With `opt_in(dt, false)` `step` returns zeros.
 
+
+## Measured: production stillbias
+
+GitHub Actions [Study #8](https://github.com/justinpanda-design/Slime-panda/actions/runs/51524729751), seed 1, realistic posture. Raw output: `study-results` branch, `results/study/run-1/8/`.
+
+The drift harness now calls the production `motion::stillbias` code. All 32 `zupt_wb` and `combo` rows are byte-identical to Study #3, and the 9 drift tests pass. Enable it with `StillBias::opt_in(dt, true)` (off by default; needs a head anchor).

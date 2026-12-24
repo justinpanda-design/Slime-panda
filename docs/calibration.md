@@ -221,3 +221,21 @@ Per-clip, held-out, clips whose ankle max got more than 5 mm worse than neutral:
 
 Study measured xis cutting held-out drift ankle RMS 83.6 -> 59.1 mm but worsening clips under noise (104_01 +17.6 mm) and loss (91_01 +9.9 mm), because noise hides the hinge axis. `--calibration axis-gated` is `axis` with a fit-quality gate: a leg's thigh and shin hinge fits must each hold at least 95% of the rotation energy on the dominant axis (`axis` accepts 80%) over at least 300 samples (`axis`: 10), else that leg stays neutral. Noise and loss lower both numbers, so those clips should fall back. The thresholds (95% energy, 300 samples) are first guesses set before any run; they have not been fitted to any clips. Re-fit them on the development split only, never on held-out clips. `axis` is unchanged. The Study workflow calibration loop includes `axis-gated`; its result must be read from CI.
 
+
+## Measured: axis-gated
+
+GitHub Actions [Study #8](https://github.com/justinpanda-design/Slime-panda/actions/runs/51524729751), seed 1, realistic posture. Raw output: `study-results` branch, `results/study/run-1/8/`.
+
+Held-out ankle RMS / p95 / max in mm:
+
+| Profile | neutral | axis | axis-gated |
+|---|---|---|---|
+| clean | 91.9 / 130.0 / 607 | 78.8 / 121.5 / 607 | 86.9 / 128.5 / 607 |
+| drift | 83.6 / 150.2 / 550 | 59.1 / 107.6 / 550 | 74.3 / 142.5 / 550 |
+| noisy | 81.8 / 131.1 / 606 | 81.8 / 131.2 / 623 | 81.8 / 131.1 / 606 |
+| lossy | 85.2 / 129.1 / 641 | 76.3 / 116.6 / 641 | 85.2 / 129.1 / 641 |
+| combined | 92.1 / 156.2 / 720 | 92.0 / 156.3 / 720 | 92.1 / 156.2 / 720 |
+
+Clips whose ankle max got more than 5 mm worse than neutral, across all five profiles: `axis` 15 (development 13, held-out 2, worst +111 mm); `axis-gated` **0** on both splits.
+
+**Verdict:** `axis-gated` is the first calibration change that passes the no-tail-harm rule. It keeps about 40% of the `axis` gain under drift (83.6 -> 74.3 mm held-out) and falls back to neutral under noise and loss, exactly where `axis` caused harm. It is the recommended calibration. The live server still calibrates from the neutral pose only: using it needs a short guided walk after the neutral hold, which is not built yet. The 95% / 300-sample thresholds are still first guesses; fitting them on the development split may recover more of the gain.
