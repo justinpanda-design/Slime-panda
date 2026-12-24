@@ -53,6 +53,10 @@ version is a plain heartbeat. A version-1 tail whose length does not match its c
 error. Old firmware sends the plain 12-byte form, which `stillness::parse` returns as
 `Plain`.
 
+Version 2 of the tail adds a sender sample time (and a similar tail exists for type-17
+rotations). `stillness::parse` reads a version-2 tail as `Plain`, so nothing here changes;
+`timestamp::parse_heartbeat` reads it. See docs/timestamp.md.
+
 ### Firmware behaviour (virtual firmware in `src/sim/firmware.rs`)
 
 When the rotation is suppressed, send a stillness heartbeat in the first quiet slot (the

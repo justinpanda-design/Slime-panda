@@ -10,6 +10,7 @@
 use panda_protocol::{
     Packet, decode, identity,
     stillness::{self, Heartbeat, MAX_SENSORS, Quiet},
+    timestamp,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -139,6 +140,17 @@ fn valid_cases() -> Vec<Case> {
             quiet_ms: 300,
         }],
     );
+    let timed = timestamp::encode_heartbeat(
+        14,
+        0xffff_fff0,
+        &[Quiet {
+            sensor: 1,
+            quiet_ms: 300,
+        }],
+    );
+    let timed_empty = timestamp::encode_heartbeat(15, 7, &[]);
+    let mut r17t = r17.clone();
+    timestamp::append_rotation_tail(&mut r17t, 123_456);
     let c = |wire: Vec<u8>, rotations, rssi| Case {
         wire,
         rotations,
@@ -160,6 +172,10 @@ fn valid_cases() -> Vec<Case> {
         c(bundle(101, 11, &items()), 2, Some(-64)),
         c(bundle(100, 12, &[]), 0, None),
         c(bundle(101, 13, &[]), 0, None),
+        // Appended last: tests above index the list.
+        c(timed, 0, None),
+        c(timed_empty, 0, None),
+        c(r17t, 1, None),
     ]
 }
 
@@ -332,6 +348,7 @@ fn mutated_datagrams_never_panic_or_over_allocate() {
     let mut r = Rng(seed);
     let mut buf = Vec::with_capacity(1 << 17);
     let (mut ok, mut heartbeats, mut bundles) = (0u64, 0u64, 0u64);
+    let (mut timed_hb, mut timed_rot) = (0u64, 0u64);
     for i in 0..cases {
         mutate(&mut r, &pool, &mut buf);
         reset();
@@ -371,6 +388,40 @@ fn mutated_datagrams_never_panic_or_over_allocate() {
             Err(_) => {}
         }
         reset();
+        let t = timestamp::parse_heartbeat(&buf);
+        check_alloc(buf.len(), "timed heartbeat", &buf);
+        if let Ok(Some(t)) = t {
+            timed_hb += 1;
+            // Old readers see a plain heartbeat with the same sequence, never a stillness tail.
+            let p = decode(&buf, 0, 1).expect("timed heartbeat the plain decoder rejects");
+            assert_eq!((p.kind, p.seq), (0, t.seq));
+            assert_eq!(
+                stillness::parse(&buf).unwrap(),
+                Some(Heartbeat::Plain { seq: t.seq })
+            );
+            assert!(t.sensors.len() <= MAX_SENSORS);
+            assert_eq!(
+                timestamp::parse_heartbeat(&timestamp::encode_heartbeat(
+                    t.seq,
+                    t.sample_us,
+                    &t.sensors
+                ))
+                .unwrap(),
+                Some(t)
+            );
+        }
+        reset();
+        let r = timestamp::rotation_sample_us(&buf);
+        check_alloc(buf.len(), "rotation timestamp", &buf);
+        if let Ok(Some(us)) = r {
+            timed_rot += 1;
+            // The tail never changes what the plain decoder makes of the rotation.
+            let mut bare = buf.clone();
+            bare.truncate(buf.len() - 6);
+            assert_eq!(decode(&buf, 0, 1).ok(), decode(&bare, 0, 1).ok());
+            assert_eq!(buf[buf.len() - 4..], us.to_be_bytes());
+        }
+        reset();
         let _ = identity(&buf);
         check_alloc(buf.len(), "identity", &buf);
     }
@@ -378,6 +429,50 @@ fn mutated_datagrams_never_panic_or_over_allocate() {
     assert!(ok > cases / 50, "only {ok} valid of {cases}");
     assert!(heartbeats > cases / 500, "only {heartbeats} heartbeats");
     assert!(bundles > cases / 100, "only {bundles} bundles");
+    assert!(timed_hb > cases / 500, "only {timed_hb} timed heartbeats");
+    assert!(timed_rot > cases / 500, "only {timed_rot} timed rotations");
+}
+
+#[test]
+fn timestamp_tails_round_trip() {
+    let mut r = Rng(2);
+    for n in 0..=MAX_SENSORS {
+        let sensors: Vec<Quiet> = (0..n)
+            .map(|_| Quiet {
+                sensor: r.next() as u8,
+                quiet_ms: r.next() as u16,
+            })
+            .collect();
+        let (seq, us) = (r.next(), r.next() as u32);
+        let b = timestamp::encode_heartbeat(seq, us, &sensors);
+        let t = timestamp::parse_heartbeat(&b).unwrap().unwrap();
+        assert_eq!((t.seq, t.sample_us, t.sensors), (seq, us, sensors));
+        assert_eq!(decode(&b, 0, 0).unwrap().seq, seq);
+    }
+    // Clamped on encode, still parsable.
+    let many = vec![
+        Quiet {
+            sensor: 1,
+            quiet_ms: 1
+        };
+        200
+    ];
+    let t = timestamp::parse_heartbeat(&timestamp::encode_heartbeat(1, 2, &many));
+    assert_eq!(t.unwrap().unwrap().sensors.len(), MAX_SENSORS);
+    // Every strict truncation of a timed rotation either is the bare rotation or an error.
+    let id = [0.0, 0.0, 0.0, 1.0f32];
+    let mut w = head(17, 3);
+    w.extend(rot17(1, id));
+    let bare = w.len();
+    timestamp::append_rotation_tail(&mut w, 99);
+    for n in 0..w.len() {
+        let got = timestamp::rotation_sample_us(&w[..n]);
+        assert!(
+            n <= bare + 1 && got.as_ref().is_ok_and(Option::is_none) || got.is_err(),
+            "{n}"
+        );
+    }
+    assert_eq!(timestamp::rotation_sample_us(&w).unwrap(), Some(99));
 }
 
 #[test]
