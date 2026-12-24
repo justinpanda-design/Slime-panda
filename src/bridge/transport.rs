@@ -8,6 +8,30 @@ const RETRY_US: u64 = 20_000;
 const STALL_US: u64 = 100_000;
 const N: usize = OUTPUTS.len();
 
+/// Client-side mitigations. `Policy::default()` is the shipped baseline; every
+/// other value exists only for the mock safety matrix (`bridge::safety`).
+#[derive(Clone, Copy)]
+pub(super) struct Policy {
+    /// Interval between repeated BUSY messages while a role is invalid.
+    pub(super) retry_us: u64,
+    /// Repeat the current valid pose at least this often (heartbeat).
+    pub(super) repeat_us: Option<u64>,
+    /// Send BUSY before the first pose after registration or invalidation.
+    pub(super) busy_before_pose: bool,
+    /// Blocked-writer deadline before the session is discarded.
+    pub(super) stall_us: u64,
+}
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            retry_us: RETRY_US,
+            repeat_us: None,
+            busy_before_pose: false,
+            stall_us: STALL_US,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     registered: bool,
@@ -15,10 +39,12 @@ struct Slot {
     invalid: bool,
     last: Option<Q>,
     busy_at: Option<u64>,
+    sent_at: Option<u64>,
 }
 
 #[derive(Default)]
 pub(super) struct Writer {
+    policy: Policy,
     slots: [Slot; N],
     cursor: usize,
     blocked_since: Option<u64>,
@@ -27,6 +53,13 @@ pub(super) struct Writer {
 }
 
 impl Writer {
+    pub(super) fn with_policy(policy: Policy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn has_devices(&self) -> bool {
         self.slots.iter().any(|slot| slot.registered)
@@ -43,7 +76,7 @@ impl Writer {
     ) -> io::Result<()> {
         if self
             .blocked_since
-            .is_some_and(|start| now.saturating_sub(start) >= STALL_US)
+            .is_some_and(|start| now.saturating_sub(start) >= self.policy.stall_us)
         {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -58,6 +91,12 @@ impl Writer {
                 if slot.dirty {
                     self.replaced = self.replaced.saturating_add(1);
                 }
+                slot.dirty = true;
+            } else if self
+                .policy
+                .repeat_us
+                .is_some_and(|r| slot.sent_at.is_none_or(|at| now.saturating_sub(at) >= r))
+            {
                 slot.dirty = true;
             }
         }
@@ -103,6 +142,20 @@ impl Writer {
                         }
                         slot.registered = true;
                     }
+                    // The first pose after registration or an invalidation is
+                    // preceded by a fresh BUSY, so a driver that activates in the
+                    // gap shows "invalid" and not its default origin.
+                    if self.policy.busy_before_pose
+                        && slot.last.is_none()
+                        && slot
+                            .busy_at
+                            .is_none_or(|at| now.saturating_sub(at) >= self.policy.retry_us)
+                    {
+                        if !submit(Event::Status(Status { id, state: BUSY }))? {
+                            return Ok(());
+                        }
+                        slot.busy_at = Some(now);
+                    }
                     if slot.last.is_some_and(|q| q.dot(pose.rotation) < 0.) {
                         pose.rotation = -pose.rotation;
                     }
@@ -110,13 +163,14 @@ impl Writer {
                         return Ok(());
                     }
                     slot.last = Some(pose.rotation);
+                    slot.sent_at = Some(now);
                     slot.invalid = false;
                     slot.busy_at = None;
                     slot.dirty = false;
                 } else if slot.registered
                     && slot
                         .busy_at
-                        .is_none_or(|at| now.saturating_sub(at) >= RETRY_US)
+                        .is_none_or(|at| now.saturating_sub(at) >= self.policy.retry_us)
                 {
                     if !submit(Event::Status(Status { id, state: BUSY }))? {
                         return Ok(());
@@ -347,5 +401,38 @@ mod tests {
         session.writer.pump(0, sample(0.), true, &mut sink).unwrap();
         assert!(session.close(&mut sink).is_err());
         assert!(!session.writer.has_devices() && !session.negotiated);
+    }
+
+    #[test]
+    fn repeat_policy_resends_the_current_pose_and_baseline_does_not() {
+        let beat = Policy {
+            repeat_us: Some(2000),
+            ..Policy::default()
+        };
+        let (mut base, mut beat) = (Writer::default(), Writer::with_policy(beat));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        base.pump(0, sample(0.), true, &mut a).unwrap();
+        beat.pump(0, sample(0.), true, &mut b).unwrap();
+        a.clear();
+        b.clear();
+        base.pump(2000, sample(0.), false, &mut a).unwrap();
+        beat.pump(2000, sample(0.), false, &mut b).unwrap();
+        assert!(a.is_empty() && !b.is_empty());
+    }
+
+    #[test]
+    fn shorter_stall_policy_discards_the_session_sooner() {
+        let policy = Policy {
+            stall_us: 20_000,
+            ..Policy::default()
+        };
+        let mut writer = Writer::with_policy(policy);
+        let mut data = Vec::new();
+        let mut sink = MockWriter {
+            data: &mut data,
+            blocked: true,
+        };
+        writer.pump(0, sample(1.), true, &mut sink).unwrap();
+        assert!(writer.pump(20_000, sample(1.), true, &mut sink).is_err());
     }
 }

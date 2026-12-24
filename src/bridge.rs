@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
 mod lifecycle;
 mod pipes;
+mod safety;
 pub(crate) mod soak;
 pub(crate) mod stance;
 pub(crate) mod timeline;
@@ -344,6 +345,9 @@ pub struct Report {
     disconnects: u32,
     max_position_error_m: f64,
     max_orientation_error_deg: f64,
+    /// Mock fault matrix; only present with --stress. Baseline fields above are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    safety: Option<safety::Matrix>,
 }
 
 // Independent peer expectations: two neutral sessions with opposite facing
@@ -680,6 +684,9 @@ pub fn check(stress: bool, pipes: bool) -> Result<Report> {
         report.max_position_error_m < 0.0001 && report.max_orientation_error_deg < 0.01,
         "neutral pose mismatch"
     );
+    if stress {
+        report.safety = Some(safety::matrix()?);
+    }
     Ok(report)
 }
 
