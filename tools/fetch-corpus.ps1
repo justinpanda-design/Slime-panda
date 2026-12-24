@@ -17,22 +17,29 @@ param(
     [switch]$Broad,
     [string]$Python = 'python',
     [string]$Mirror = 'https://github.com/una-dinosauria/cmu-mocap.git',
-    [string]$Revision = '09a07f54f3bbb58797325f009282d0b2048a2871'
+    [string]$Revision = '09a07f54f3bbb58797325f009282d0b2048a2871',
+    [string]$MirrorDir
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 trap { Write-Host "::error title=fetch-corpus::$($_.Exception.Message -replace '\r?\n',' | ')"; exit 1 }
 $root = Split-Path -Parent $PSScriptRoot
-$src = Join-Path $root 'target\cmu-mirror'
+$src = if ($MirrorDir) { $MirrorDir } else { Join-Path $root 'target\cmu-mirror' }
 
-if (-not (Test-Path (Join-Path $src '.git'))) {
-    git -c core.autocrlf=false clone --quiet --filter=blob:none --no-checkout $Mirror $src
-    if ($LASTEXITCODE) { throw 'mirror clone failed' }
+function Get-Mirror {
+    if (-not (Test-Path (Join-Path $src '.git'))) {
+        git -c core.autocrlf=false clone --quiet --filter=blob:none --no-checkout $Mirror $src
+        if ($LASTEXITCODE) { throw 'mirror clone failed' }
+    }
+    git -C $src config core.autocrlf false
+    git -C $src -c advice.detachedHead=false checkout --quiet --force $Revision
+    $LASTEXITCODE -eq 0
 }
-git -C $src config core.autocrlf false
-git -C $src -c advice.detachedHead=false checkout --quiet $Revision
-if ($LASTEXITCODE) { throw "checkout of $Revision failed" }
-
+if (-not (Get-Mirror)) {
+    # A cached or interrupted clone can lack objects: start over once.
+    Remove-Item -Recurse -Force $src
+    if (-not (Get-Mirror)) { throw "checkout of $Revision failed" }
+}
 function Copy-Verified($Rows, [scriptblock]$SourceOf, [scriptblock]$DestOf) {
     $bad = @()
     foreach ($row in $Rows) {

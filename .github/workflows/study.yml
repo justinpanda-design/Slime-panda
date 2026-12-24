@@ -37,7 +37,7 @@ jobs:
 
       - name: Fetch and verify pinned corpora
         shell: pwsh
-        run: ./tools/fetch-corpus.ps1 -Train -Broad -Python (Get-Command python).Source
+        run: ./tools/fetch-corpus.ps1 -Train -Broad -Python (Get-Command python).Source -MirrorDir "$env:RUNNER_TEMP/cmu-mirror"
 
       - name: Build
         run: cargo build --release --locked
