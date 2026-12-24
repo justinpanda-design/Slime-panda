@@ -117,6 +117,7 @@ impl Panel {
             json: false,
             profile: false,
             capture: None,
+            stillness: false,
         };
         self.monitor = Arc::default();
         let monitor = self.monitor.clone();

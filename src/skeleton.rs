@@ -1,7 +1,7 @@
 use crate::{
     body::{self, Anchors, Dimensions, Frame, ROLES},
     calibration::{self, Calibration, Online, Swing},
-    motion::{Motion, NEUTRAL_US},
+    motion::{Motion, NEUTRAL_US, stillbias::StillBias},
     protocol::Packet,
     tracking::{Board, Snapshot, TICK},
     viewer,
@@ -39,9 +39,15 @@ pub struct Config {
     /// Optional JSON body dimensions in metres
     #[arg(long)]
     dimensions: Option<PathBuf>,
-    /// Experimental calibration after the neutral pose (docs/calibration.md)
-    #[arg(long, value_enum, default_value = "neutral", hide = true)]
+    /// Calibration after the neutral pose. `axis-gated` refines leg alignment
+    /// from normal walking and falls back to neutral when the data is unclear
+    /// (docs/calibration.md). Other non-neutral modes are research only.
+    #[arg(long, value_enum, default_value = "neutral")]
     pub(crate) calibration: Calibration,
+    /// Experimental: correct tracker yaw drift while the whole body and the
+    /// headset are still. Needs `head_yaw` in the anchor input (docs/drift.md).
+    #[arg(long)]
+    pub(crate) still_bias: bool,
 }
 impl Config {
     pub(crate) fn new(calibration: Calibration) -> Self {
@@ -69,6 +75,12 @@ pub struct Solver {
     guided: Option<Guided>,
     /// Heading correction per role index, set by a finished guided swing.
     heading: [Option<Q>; 13],
+    /// Whole-body-stillness yaw drift correction, when `--still-bias` is set.
+    still: Option<StillBias<13>>,
+}
+
+fn still_bias() -> StillBias<13> {
+    StillBias::opt_in(TICK as f64 / 1e6, true)
 }
 
 /// The guided leg swing in progress: when it began and each leg's swing.
@@ -103,6 +115,7 @@ impl Solver {
         let mut solver = Self::configured(&roles, dims, synthetic)?;
         solver.mode = config.calibration;
         solver.online = Online::new(solver.mode);
+        solver.still = config.still_bias.then(still_bias);
         Ok(solver)
     }
     pub(crate) fn configured(roles: &Roles, dims: Dimensions, synthetic: bool) -> Result<Self> {
@@ -151,6 +164,7 @@ impl Solver {
             online: None,
             guided: None,
             heading: [None; 13],
+            still: None,
         })
     }
     /// Time of the last online correction change above 0.5 degree per second.
@@ -163,6 +177,9 @@ impl Solver {
         self.guided = None;
         self.online = Online::new(self.mode);
         self.heading = [None; 13];
+        if self.still.is_some() {
+            self.still = Some(still_bias());
+        }
         for c in &mut self.channels {
             c.motion = Motion::default();
         }
@@ -288,6 +305,22 @@ impl Solver {
         for (r, h) in rot.iter_mut().zip(self.heading) {
             if let (Some(q), Some(h)) = (r.as_mut(), h) {
                 *q = h.conjugate() * *q * h;
+            }
+        }
+        // Only with every assigned tracker present and a headset heading;
+        // otherwise the rotations pass through unchanged.
+        if let (Some(sb), Some(yaw)) = (&mut self.still, anchors.head_yaw)
+            && self.channels.iter().all(|c| rot[c.index].is_some())
+        {
+            let mut m = [Q::IDENTITY; 13];
+            for c in &self.channels {
+                m[c.index] = rot[c.index].unwrap_or(Q::IDENTITY);
+            }
+            let yaw_fix = sb.step(&m, yaw);
+            for c in &self.channels {
+                if let Some(q) = rot[c.index].as_mut() {
+                    *q = (Q::from_rotation_y(yaw_fix[c.index]) * *q).normalize();
+                }
             }
         }
         body::solve(&mut frame, &rot, self.dims, anchors);

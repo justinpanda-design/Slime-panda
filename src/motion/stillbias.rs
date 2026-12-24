@@ -2,7 +2,7 @@
 //! study, docs/drift.md). While every tracker and the head anchor are still,
 //! each tracker's measured yaw rate minus the head's is drift; the bias is
 //! integrated into a per-tracker yaw correction `Ry(c) * measured`.
-//! Opt-in: `StillBias::opt_in(dt, true)`. Not wired into the server yet.
+//! Opt-in: `serve --still-bias` with a `head_yaw` anchor (see `skeleton::Solver`).
 #![allow(dead_code)] // shortcut: unused until the server opts in; remove then.
 use super::{Q, V, nearest};
 use std::collections::VecDeque;

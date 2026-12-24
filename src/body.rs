@@ -79,6 +79,8 @@ pub struct Anchors {
     pub head: Option<[f64; 3]>,
     pub left_hand: Option<[f64; 3]>,
     pub right_hand: Option<[f64; 3]>,
+    /// Optional headset heading in radians about +Y. Needed by `--still-bias`.
+    pub head_yaw: Option<f64>,
     pub reset: bool,
 }
 impl Anchors {

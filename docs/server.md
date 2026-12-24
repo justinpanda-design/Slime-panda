@@ -146,3 +146,14 @@ Two changes in `src/server.rs`, nothing else:
 Results and tuning: [stillness](stillness.md) section 7. Rollback: revert both edits; with
 the option left at `None` the 100 ms poll alone only adds traffic. Untested live: no
 `serve`, tracker or network run was made.
+## Experimental server options (24 December 2026)
+
+All are off by default. Each has simulated evidence only; none has been tried with real trackers.
+
+| Option | What it does | Needs | Evidence |
+|---|---|---|---|
+| `serve --stillness` | Keeps a still tracker live while it answers heartbeats; polls every 100 ms instead of 500 ms | nothing new; about 0.4 kB/s more traffic each way per tracker | docs/stillness.md |
+| `serve --calibration axis-gated` | After the neutral pose, refines leg alignment from normal walking; keeps neutral when the data is unclear | walk a few steps after calibrating | docs/calibration.md |
+| `serve --still-bias` | Removes tracker yaw drift while the whole body and the headset are still | a `head_yaw` value (radians about +Y) in the `--anchors` JSON | docs/drift.md |
+
+Without `head_yaw` in the anchor input, `--still-bias` changes nothing. Rollback for each: leave the option off.

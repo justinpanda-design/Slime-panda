@@ -1,7 +1,7 @@
 use crate::{
     protocol,
     registry::Store,
-    tracking::{Board, Snapshot, TICK, TIMEOUT},
+    tracking::{Board, Liveness, Snapshot, TICK, TIMEOUT},
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
@@ -53,6 +53,10 @@ pub struct Options {
     /// Optional SVN2 recording, written on a separate worker
     #[arg(long)]
     capture: Option<PathBuf>,
+    /// Experimental: keep still trackers live while they answer heartbeats.
+    /// Polls every 100 ms instead of 500 ms (docs/stillness.md).
+    #[arg(long)]
+    stillness: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +80,8 @@ struct Receiver<'a> {
     stop: &'a AtomicBool,
     socket: UdpSocket,
     record: Option<mpsc::SyncSender<protocol::Packet>>,
+    /// Stillness rule for new boards; `None` keeps the default behaviour.
+    liveness: Option<Liveness>,
 }
 
 impl Receiver<'_> {
@@ -99,7 +105,9 @@ impl Receiver<'_> {
             .set_write_timeout(Some(Duration::from_millis(25)))?;
         while !self.stop.load(Ordering::Relaxed) {
             let now = self.start.elapsed().as_micros() as u64;
-            if now - last_poll >= 500_000 {
+            // The stillness rule needs replies at its own cadence.
+            let poll_us = self.liveness.map_or(500_000, |l| l.cadence_us);
+            if now - last_poll >= poll_us {
                 last_poll = now;
                 for (&addr, peer) in &mut peers {
                     if self.stop.load(Ordering::Relaxed) {
@@ -187,7 +195,11 @@ impl Receiver<'_> {
                 state
                     .boards
                     .entry(peer.id)
-                    .or_default()
+                    .or_insert_with(|| {
+                        let mut board = Board::default();
+                        board.liveness = self.liveness;
+                        board
+                    })
                     .ingest(&packet, meta);
                 if state.ingress_us.len() < 100_000 {
                     state.ingress_us.push(received.elapsed().as_micros() as u64);
@@ -346,6 +358,7 @@ fn serve(opts: Options, panel: Option<&panel::Monitor>) -> Result<()> {
             stop: &stop,
             socket,
             record,
+            liveness: opts.stillness.then_some(Liveness::RECOMMENDED),
         };
         let initial = registry.clone();
         // Signal even if spawning the dashboard or running a tick unwinds.

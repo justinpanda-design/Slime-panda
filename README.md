@@ -136,3 +136,5 @@ Tested on x64 Windows with stable Rust 1.100.1 MSVC and Visual Studio C++ tools.
 ```
 
 All server, filtering, skeletal math and automated tests are Rust. Motion Lab uses a browser canvas and JavaScript for display and playback. The `.cmd` helper only locates build tools. `tools/Reference.java` and `tools/BridgeReference.java` are optional offline comparison harnesses using the installed SlimeVR JAR. The Rust server does not use Java. No remote or license for distribution has been configured.
+
+Experimental options for `serve` (off by default, simulated evidence only): `--stillness`, `--calibration axis-gated` and `--still-bias`. See [docs/server.md](docs/server.md#experimental-server-options-24-december-2026).
