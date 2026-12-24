@@ -63,7 +63,7 @@ jobs:
           Step stillness { & $app mocap-sim --all --stillness }
           $t = 'cargo','test','--release','--locked','--bin','SlimePanda'
           Step drift { & $t[0] $t[1..5] motion::drift -- --include-ignored --nocapture --test-threads=1 }
-          Step prior-gap-study { & $t[0] $t[1..5] gap_study -- --ignored --exact --nocapture }
+          Step prior-gap-study { & $t[0] $t[1..5] sim::gaps::eval::gap_study -- --ignored --exact --nocapture }
           Step connectivity-profiles { & $t[0] $t[1..5] report_profiles -- --ignored --nocapture }
           Step connectivity-timestamps { & $t[0] $t[1..5] report_timestamps -- --ignored --nocapture }
           Step sim-corpus { & $t[0] $t[1..5] corpus_baseline -- --ignored --nocapture }

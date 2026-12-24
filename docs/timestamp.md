@@ -112,3 +112,9 @@ samples that `oldLive%` counts; `clock-skew` shows no age error beyond the drift
   queue. The firmware patch specifies the sample time.
 - Not wired into `tracking::Board` or the server. Doing so adds a `sample_us` field to
   `Packet` and a decision about the 150 ms limit; that is a separate change.
+
+## Measured: what a sender timestamp adds
+
+GitHub Actions run [Study #3](https://github.com/justinpanda-design/Slime-panda/actions/runs/51506180989), branch `study/run-1`, Windows x64 release, seed 1. Raw output: `study-results` branch, `results/study/run-1/3/`.
+
+With the proposed firmware sample time, the server can measure true network jitter (RFC 3550 transit jitter p50 171-2,756 us depending on the channel) and each sample's real age (error p50 0.3-1.0 ms, p99 up to 14 ms under buffer bloat). In the hostile profile, stale samples shown as live drop from 0.015% to 0.001% of ticks at 6 boards and from 0.014% to 0.000% at 32 boards, with 0.000% falsely withheld. This needs the firmware change in `docs/firmware/timestamp.md`; nothing changes for current trackers.

@@ -354,3 +354,17 @@ limit.
   (rigid, no soft tissue) understate how far real legs depart from a hinge.
 - Seeds are shared and scenarios are few; the tables describe these cases,
   not population rates. Parameters were fixed once, not swept.
+
+## Measured: whole-body stillness and capped knee correction
+
+GitHub Actions run [Study #3](https://github.com/justinpanda-design/Slime-panda/actions/runs/51506180989), branch `study/run-1`, Windows x64 release, seed 1. Raw output: `study-results` branch, `results/study/run-1/3/`.
+
+| Method | Helps (relative yaw RMS, deg) | Worst self-inflicted error (harm max) | CMU recorded motion |
+|---|---|---|---|
+| `zupt_wb` | stand 12.82 -> 0.55, pivot 12.82 -> 0.60, slow twist 12.82 -> 1.46, BROAD standing 7.51 -> 5.39 | 0.63 deg (slow twist) | no change, no harm |
+| `knee_cap` | walking knee 8.51 -> 2.93 | 0.99 deg synthetic, **3.72 deg** on the CMU session | knee 27.5 -> 26.1, 6.3% false corrections |
+| `combo` | both of the above | 3.72 deg on CMU | as knee_cap |
+
+`zupt_wb` never made relative RMS or max worse in any of the 16 scenarios, including every trap. The head-anchor check fixed the slow-twist trap that defeated plain zupt (harm 17.98 -> 0.63 deg). It only helps while the whole body is still, so it does nothing during walking. `knee_cap` and `combo` fail the 1 degree harm limit on recorded CMU motion.
+
+**Verdict:** `zupt_wb` is the first drift method with no measured harm. It is a candidate for an opt-in production option (it needs a head anchor). `knee_cap` and `combo` stay test-only.

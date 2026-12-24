@@ -190,3 +190,17 @@ The `new.false_reject <= old.false_reject` assertion is the one most likely to f
 if straggler-first reboots are refused more often than the 64-jump refusals removed, the next
 lever is the confirmation tolerance (`REORDER`) or accepting the first datagram after a
 handshake unconditionally. That is a risk, not a measured result.
+
+## Measured: time-bounded reconnect window
+
+GitHub Actions run [Study #3](https://github.com/justinpanda-design/Slime-panda/actions/runs/51506180989), branch `study/run-1`, Windows x64 release, seed 1. Raw output: `study-results` branch, `results/study/run-1/3/`.
+
+Hostile profile (12.6% loss, reboots), old 32-datagram rule vs new 250 ms rule with two-datagram confirmation:
+
+| Boards | False disconnects | Wrongly refused | Stale accepted | Detection / recovery |
+|---|---|---|---|---|
+| 6 | 1 -> **0** | 1 -> **0** | 1 -> 1 | unchanged |
+| 32 | 4 -> **0** | 5 -> **0** | 216 -> **9** | unchanged |
+| 64 | 5 -> **0** | 7 -> **0** | 310 -> **22** | unchanged |
+
+Every other profile (clean, busy 2.4 GHz, buffer bloat, reorder and duplication, clock skew, roaming, reboots) is identical between the old and new rule at 6, 32 and 64 boards. Per-board cost is 45-53 ns per tick either way. **Verdict:** the new rule stays the default. Rollback: revert `3087c13`.

@@ -191,3 +191,28 @@ foreach ($m in 'neutral','control','swing-yaw','axis','knee','online','oracle') 
 Then compare `swing-yaw` against `control` and the online methods against `neutral`.
 Check the per-clip regressions on the crawl clips (111_03, 111_12) and the other unusual
 clips before any default change.
+
+## Measured: realistic posture (round 2)
+
+GitHub Actions run [Study #3](https://github.com/justinpanda-design/Slime-panda/actions/runs/51506180989), branch `study/run-1`, Windows x64 release, seed 1. Raw output: `study-results` branch, `results/study/run-1/3/`.
+
+Ankle error RMS / p95 / max in mm with `--posture` (human standing posture during calibration). Held-out = the ten untouched subjects.
+
+| Profile | Split | neutral | axis | online | knee | oracle |
+|---|---|---|---|---|---|---|
+| clean | dev | 75.8 / 114.8 / 1,008 | **68.6** / 110.0 / 1,008 | 69.2 / 111.8 / 1,008 | 70.8 / 119.9 / 1,008 | 25.7 / 9.6 / 1,011 |
+| clean | held-out | 91.9 / 130.0 / 607 | **78.8** / 121.5 / 607 | 78.0 / 132.0 / 594 | 71.6 / 140.4 / 607 | 7.1 / 7.6 / 601 |
+| drift | dev | 75.4 / 120.1 / 1,017 | **65.6** / 108.8 / 1,015 | 69.1 / 124.0 / 1,016 | 72.9 / 130.1 / 1,015 | 27.0 / 20.4 / 1,011 |
+| drift | held-out | 83.6 / 150.2 / 550 | **59.1** / 107.6 / 550 | 61.9 / 113.6 / 561 | 60.1 / 113.4 / 550 | 9.9 / 14.7 / 573 |
+| noisy | held-out | 81.8 / 131.1 / 606 | 81.8 / 131.2 / 623 | 80.9 / 126.6 / 608 | 81.9 / 131.3 / 623 | 22.3 / 39.4 / 576 |
+| combined | held-out | 92.1 / 156.2 / 720 | 92.0 / 156.3 / 720 | 91.6 / 156.5 / 723 | 91.9 / 156.7 / 720 | 43.9 / 77.5 / 733 |
+
+Per-clip, held-out, clips whose ankle max got more than 5 mm worse than neutral:
+
+| Method | clean | noisy | drift | lossy | combined |
+|---|---|---|---|---|---|
+| axis | 0 | 1 (104_01 +17.6) | 0 | 1 (91_01 +9.9) | 0 |
+| online | 1 (90_01 +23.6) | 0 | 1 (104_01 +10.6) | 2 (115_01 +33.7) | 0 |
+| knee | 2 (90_01 +62.8) | 1 (+17.6) | 1 (+20.1) | 3 (115_01 +74.0) | 0 |
+
+**Findings.** Realistic posture makes neutral calibration about 3x worse than the earlier 1-2 degree profile (clean held-out 7.1 -> 91.9 mm with perfect calibration as the floor). `axis` (knee joint axis from walking) is the best method: drift held-out RMS 83.6 -> 59.1 mm and p95 150 -> 108 mm, clean 91.9 -> 78.8 mm. It gives nothing under sensor noise, because noise hides the hinge axis, and it makes two held-out clips' worst case worse under noise or loss. **Verdict:** not the default yet. Next step: only apply the axis estimate when its fit quality is good, and fall back to neutral otherwise.
