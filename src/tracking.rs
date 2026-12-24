@@ -627,9 +627,17 @@ mod tests {
     #[test]
     fn lone_late_datagram_in_the_window_is_not_a_new_epoch() {
         let m = Metadata::default();
-        // Old rule: the late datagram resets the mark backwards (stale acceptance).
-        let mut old = after_hello(true);
-        assert!(old.ingest(&packet(45_000, 4), &m));
+        // Old rule, inside its 32-datagram window: the late datagram resets the
+        // mark backwards (stale acceptance).
+        let mut old = Board {
+            legacy_probe: true,
+            ..Default::default()
+        };
+        assert!(old.ingest(&hello(0), &m));
+        for i in 0..20 {
+            assert!(old.ingest(&packet(1_000 + i * 1_000, i), &m));
+        }
+        assert!(old.ingest(&packet(21_000, 2), &m));
         // New rule: refused and counted late; the stream goes on without a hole.
         let mut b = after_hello(false);
         assert!(!b.ingest(&packet(45_000, 4), &m));
