@@ -21,13 +21,15 @@ param(
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
+trap { Write-Host "::error title=fetch-corpus::$($_.Exception.Message -replace '\r?\n',' | ')"; exit 1 }
 $root = Split-Path -Parent $PSScriptRoot
 $src = Join-Path $root 'target\cmu-mirror'
 
 if (-not (Test-Path (Join-Path $src '.git'))) {
-    git clone --quiet --filter=blob:none --no-checkout $Mirror $src
+    git -c core.autocrlf=false clone --quiet --filter=blob:none --no-checkout $Mirror $src
     if ($LASTEXITCODE) { throw 'mirror clone failed' }
 }
+git -C $src config core.autocrlf false
 git -C $src -c advice.detachedHead=false checkout --quiet $Revision
 if ($LASTEXITCODE) { throw "checkout of $Revision failed" }
 

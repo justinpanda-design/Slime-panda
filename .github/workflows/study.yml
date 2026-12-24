@@ -81,6 +81,7 @@ jobs:
           git config user.name "slime-panda-study"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           $src = "results"
+          if (-not (Test-Path $src)) { "::warning::no results to publish"; exit 0 }
           git fetch origin study-results 2>$null
           if ($LASTEXITCODE -eq 0) { git worktree add ../pub origin/study-results } else { git worktree add --detach ../pub; git -C ../pub checkout --orphan study-results; git -C ../pub rm -rfq . }
           Copy-Item -Recurse -Force $src ../pub/
