@@ -2,6 +2,8 @@
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+pub mod stillness;
+
 pub type Quat = [f64; 4]; // xyzw
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
