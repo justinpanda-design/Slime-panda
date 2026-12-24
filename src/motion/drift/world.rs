@@ -34,8 +34,26 @@ pub(super) struct Run {
     pub dt: f64,
     pub truth: Vec<Pose>,
     pub drift: Vec<[f64; N]>,
+    /// Simulated HMD yaw drift (radians), independent of the trackers.
+    pub head: Vec<f64>,
 }
 
+/// Simulated HMD yaw drift. Assumption: inside-out headset tracking is far
+/// better than IMU fusion, so 0.005 deg/s (random sign) with a 0.0005
+/// deg/s/sqrt(s) rate walk, from its own seeded stream (tracker baselines
+/// are unchanged). Head truth is the pelvis heading (the person turns as one).
+pub(super) fn head_drift(seed: u64, ticks: usize, dt: f64) -> Vec<f64> {
+    let mut rng = Rng::new(seed ^ 0x4EAD_0000);
+    let sign = if rng.unit() < 0.5 { -1. } else { 1. };
+    let (mut rate, mut angle) = (sign * 0.005, 0.);
+    (0..ticks)
+        .map(|_| {
+            rate += rng.gauss() * 0.0005 * dt.sqrt();
+            angle += rate.to_radians() * dt;
+            angle
+        })
+        .collect()
+}
 pub(super) fn measure(truth: &Pose, drift: &[f64; N], rng: &mut Rng) -> Pose {
     let mut out = *truth;
     for (i, q) in out.iter_mut().enumerate() {
