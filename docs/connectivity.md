@@ -105,7 +105,7 @@ accepted datagram.
    as a new epoch, so a late datagram resets the mark backwards. Evidence: `hostile` with
    reboots disabled gives 1; without stalls 12; without reorder and duplication 16; without the
    heavy tail 142. It needs a reboot plus a burst or large reorder in the first 32
-   datagrams. The same limit also bounds `reorder+dup` to 2 accepted duplicates.
+   datagrams.
 5. A duplicate handshake is not the cause. Dropping handshakes that follow accepted data
    by under 100 ms changed 216 to 207, so that filter is not worth proposing.
 6. `oldLive%` is 0.014 (hostile only): the board marks a pose `live` when a stall
