@@ -7,6 +7,16 @@ pub const TICK: u64 = 2_000;
 pub const TIMEOUT: u64 = 1_000_000;
 pub(crate) const STALE: u64 = 100_000;
 const GAP: u64 = 50_000;
+/// Largest forward sequence jump accepted as loss. A larger one is accepted only
+/// when the next datagram continues from it, so one corrupt or foreign datagram
+/// cannot lock the board out.
+const JUMP: u64 = 1 << 32;
+/// For the first `PROBE` datagrams after a handshake: the jump limit, and the
+/// backward distance that means a previous-epoch straggler set the mark. The first
+/// datagram itself is unrestricted: a re-handshake may keep the old numbering.
+const PROBE: u32 = 32;
+const PROBE_JUMP: u64 = 64;
+const REORDER: u64 = 16;
 
 #[derive(Default)]
 struct Sensor {
@@ -38,6 +48,9 @@ pub struct Board {
     pub stats: Stats,
     pub last_us: Option<u64>,
     high: Option<u64>,
+    suspect: Option<u64>,
+    /// Datagrams accepted since the last handshake, or None before any handshake.
+    since_hello: Option<u32>,
     battery: Option<f32>,
     signal: Option<i8>,
     pub rtt_us: Option<u64>,
@@ -87,6 +100,36 @@ impl Board {
         self.last_us
             .is_some_and(|t| now.saturating_sub(t) < TIMEOUT)
     }
+    /// Sequence acceptance against the high-water mark. Counts duplicates, late
+    /// arrivals and holes, and returns whether to accept.
+    fn sequence_ok(&mut self, seq: u64, prev: u64) -> bool {
+        let probe = self.since_hello.is_some_and(|n| n < PROBE);
+        if seq <= prev {
+            if probe && prev - seq > REORDER {
+                // A straggler from the previous epoch set the mark; this is the new epoch.
+                self.suspect = None;
+                return true;
+            }
+            if seq == prev {
+                self.stats.duplicate += 1;
+            } else {
+                self.stats.late += 1;
+            }
+            return false;
+        }
+        let jump = seq - prev - 1;
+        let limit = if probe { PROBE_JUMP } else { JUMP };
+        if jump > limit {
+            if !self.suspect.is_some_and(|s| seq > s && seq - s <= limit) {
+                self.suspect = Some(seq);
+                return false;
+            }
+        } else {
+            self.stats.holes = self.stats.holes.saturating_add(jump);
+        }
+        self.suspect = None;
+        true
+    }
     pub fn ingest(&mut self, p: &Packet, meta: &Metadata) -> bool {
         // Recorded ping echoes use the server's counter, just as in live receive.
         if p.kind == 10 {
@@ -106,17 +149,17 @@ impl Board {
             self.signal = None;
             self.battery = None;
             self.high = None;
-        } else if let Some(prev) = self.high {
-            if p.seq <= prev {
-                if p.seq == prev {
-                    self.stats.duplicate += 1;
-                } else {
-                    self.stats.late += 1;
-                }
-                return false;
-            }
-            self.stats.holes = self.stats.holes.saturating_add(p.seq - prev - 1);
+            self.suspect = None;
+        } else if let Some(prev) = self.high
+            && !self.sequence_ok(p.seq, prev)
+        {
+            return false;
         }
+        self.since_hello = if p.kind == 3 {
+            Some(0)
+        } else {
+            self.since_hello.map(|n| n.saturating_add(1))
+        };
         // The discovery packet uses an override, not the regular counter.
         self.high = (p.kind != 3).then_some(p.seq);
         self.last_us = Some(p.us);
@@ -381,6 +424,53 @@ mod tests {
         assert_eq!(slots[0].stats.published, 0);
     }
 
+    fn hello(us: u64) -> Packet {
+        let mut p = packet(us, 0);
+        p.kind = 3;
+        p.rotations.clear();
+        p
+    }
+    #[test]
+    fn corrupt_far_forward_sequence_cannot_lock_out_the_board() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        for i in 1..=5 {
+            assert!(b.ingest(&packet(i * 10_000, i), &m));
+        }
+        assert!(!b.ingest(&packet(60_000, 1 << 40), &m));
+        assert!(b.ingest(&packet(70_000, 6), &m));
+        assert!(b.ingest(&packet(80_000, 7), &m));
+        assert_eq!((b.stats.accepted, b.stats.late), (7, 0));
+        assert_eq!(b.stats.holes, 0);
+    }
+    #[test]
+    fn confirmed_far_jump_resynchronizes_without_counting_holes() {
+        let mut b = Board::default();
+        let m = Metadata::default();
+        assert!(b.ingest(&packet(0, 1), &m));
+        assert!(!b.ingest(&packet(10_000, 1 << 40), &m));
+        assert!(b.ingest(&packet(20_000, (1 << 40) + 1), &m));
+        assert!(b.ingest(&packet(30_000, (1 << 40) + 2), &m));
+        assert_eq!(b.stats.holes, 0);
+    }
+    #[test]
+    fn old_epoch_straggler_cannot_poison_the_new_epoch() {
+        let m = Metadata::default();
+        // Straggler arrives first after the handshake.
+        let mut b = Board::default();
+        b.ingest(&packet(0, 9_000), &m);
+        b.ingest(&hello(10_000), &m);
+        b.ingest(&packet(10_100, 9_001), &m);
+        assert!(b.ingest(&packet(10_200, 0), &m));
+        assert!(b.ingest(&packet(10_300, 1), &m));
+        // Straggler arrives after genuine packets.
+        let mut b = Board::default();
+        b.ingest(&hello(0), &m);
+        assert!(b.ingest(&packet(100, 0), &m));
+        assert!(!b.ingest(&packet(200, 9_001), &m));
+        assert!(b.ingest(&packet(300, 1), &m));
+        assert_eq!(b.stats.late, 0);
+    }
     #[test]
     fn stall_and_ordering() {
         let mut b = Board::default();
