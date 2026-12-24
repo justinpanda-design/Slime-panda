@@ -1,0 +1,89 @@
+name: Study
+
+# Long offline studies on pinned public mocap data. Push a branch named
+# study/<anything> to run them. Results are committed to the study-results
+# branch under results/<branch>/<run number>/ so they can be read publicly.
+
+on:
+  push:
+    branches: ["study/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: study-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  study:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch and verify pinned corpora
+        shell: pwsh
+        run: ./tools/fetch-corpus.ps1 -Train -Broad -Python (Get-Command python).Source
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Run studies
+        shell: pwsh
+        run: |
+          $out = "results/${{ github.ref_name }}/${{ github.run_number }}"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $app = "target/release/SlimePanda.exe"
+          $log = @()
+          function Step($name, [scriptblock]$body) {
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            & $body *> "$out/$name.txt"
+            $code = $LASTEXITCODE
+            $script:log += [pscustomobject]@{ step = $name; exit = $code; seconds = [math]::Round($w.Elapsed.TotalSeconds, 1) }
+            "::notice title=$name::exit $code in $([math]::Round($w.Elapsed.TotalSeconds,1)) s"
+          }
+          Step baseline { & $app mocap-sim --all --profile all }
+          foreach ($m in 'neutral','control','swing-yaw','axis','knee','online','oracle') {
+            Step "calibration-posture-$m" { & $app mocap-sim --all --profile all --posture --calibration $m }
+          }
+          Step stillness { & $app mocap-sim --all --stillness }
+          $t = 'cargo','test','--release','--locked','--bin','SlimePanda'
+          Step drift { & $t[0] $t[1..5] motion::drift -- --include-ignored --nocapture --test-threads=1 }
+          Step prior-gap-study { & $t[0] $t[1..5] gap_study -- --ignored --exact --nocapture }
+          Step connectivity-profiles { & $t[0] $t[1..5] report_profiles -- --ignored --nocapture }
+          Step connectivity-timestamps { & $t[0] $t[1..5] report_timestamps -- --ignored --nocapture }
+          Step sim-corpus { & $t[0] $t[1..5] corpus_baseline -- --ignored --nocapture }
+          Step cmu-corpus { & $t[0] $t[1..5] cmu:: -- --include-ignored --nocapture --test-threads=1 }
+          Step broad-optical { & $t[0] $t[1..5] motion::broad::optical_replay -- --ignored --exact --nocapture }
+          Step uncertainty { & $t[0] $t[1..5] uncertainty -- --nocapture }
+          $log | ConvertTo-Json | Set-Content "$out/steps.json"
+          $log | Format-Table | Out-String | Write-Host
+          if ($log | Where-Object exit -ne 0) { "::warning::some study steps exited nonzero; see steps.json" }
+
+      - name: Publish results to study-results branch
+        if: always()
+        shell: pwsh
+        run: |
+          git config user.name "slime-panda-study"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          $src = "results"
+          git fetch origin study-results 2>$null
+          if ($LASTEXITCODE -eq 0) { git worktree add ../pub origin/study-results } else { git worktree add --detach ../pub; git -C ../pub checkout --orphan study-results; git -C ../pub rm -rfq . }
+          Copy-Item -Recurse -Force $src ../pub/
+          git -C ../pub add results
+          git -C ../pub commit -qm "Study results ${{ github.ref_name }} #${{ github.run_number }}"
+          git -C ../pub push origin HEAD:study-results
