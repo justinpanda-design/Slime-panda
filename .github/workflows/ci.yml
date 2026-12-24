@@ -47,7 +47,14 @@ jobs:
         run: cargo clippy --workspace --release --offline --locked --all-targets -- -D warnings
 
       - name: Release tests
-        run: cargo test --workspace --release --offline --locked --no-fail-fast
+        shell: pwsh
+        run: |
+          cargo test --workspace --release --offline --locked --no-fail-fast 2>&1 | Tee-Object -FilePath test.log
+          $code = $LASTEXITCODE
+          # Surface failures as public annotations so they can be read without signing in.
+          Select-String -Path test.log -Pattern "^test .* FAILED$|panicked at|^---- .* stdout ----$|left:|right:|assertion" |
+            Select-Object -First 40 | ForEach-Object { "::error title=test::$($_.Line.Trim())" }
+          exit $code
 
       - name: Offline verification report
         shell: pwsh
