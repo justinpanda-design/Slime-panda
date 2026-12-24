@@ -71,3 +71,35 @@ bridge candidate (0.1 mm and 0.01° tolerances). Geometry tests separately
 check neutral pelvis height and knee bend. These checks exercise software
 consistency. They cannot establish physical tracking error, driver
 activation safety, crash invalidation or real-time scheduling.
+
+## Fault equivalence with the soak paths
+
+Tests in `src/bridge/timeline/faults.rs` and `equivalence.rs` generate SVN3
+sessions from the schedules that began in `soak` and `soak::network`, then
+compare the SVN3 player against the old paths. A session file holds arrival
+times only. The generator keeps true source times, so an estimator can never
+see them. Generated sessions set `device_axes` to false because soak boards
+report solver-space rotations.
+
+| Check | Result |
+|---|---|
+| Nine silence schedules plus the 3,500 ms blackout (seed 42, 2 cycles, sharp turn) | Every counter in the old `trial_at` profile matches: random, blackout and suppressed sends, late and duplicate rejects, scored and available ankles, outage and post-outage windows, turn pairs, strict turn pairs, worst recovery. Examples: 240/280 suppressed at 50/150 ms heartbeats, 390/600 and 270/700 window ankles. |
+| 18 loss, delay and duplication profiles, plus seven delayed outage shapes (15% loss, 0 to 40 ms delay) | Same counters match. Combined 30% loss: 1,759 late and 44 duplicate rejects, 14,868 of 16,600 ankles. |
+| Per-tick drive of the same records without SVN3 text | Board rows (status, age, confidence bits) are identical on every tick. Rotations differ by at most 1.1e-16 (SVN3 normalizes quaternions). Joints differ by at most 9e-13 mm. Eligibility is identical. |
+| `soak` fault script (20 queued arrivals at one timestamp, sequence holes, restart, sensor error, head silence 8,000 to 8,200 ms) | Ticks 10,000, reconnects 2, holes 40, duplicates 2, late 2, coalesced 40, expired 4, invalidations 6 and the per-tick waist and leg eligibility all match `soak::run(2)`. |
+| Hand loss (explicit loss at the same microsecond as other anchors, silent expiry, 120 ms delayed sample) | Board outcomes and leg eligibility equal the hand-free run. Hand IK ticks are 9,444 left and 9,458 right of 10,000. |
+| Reset at 9,000 ms | Packet counters equal the run without a reset. The waist is withheld for 288 ticks (576 ms) instead of 33, and calibration completes again at 9,510 ms. |
+| Silence after the last packet | Ending board traffic at 3,500 ms with a final `clock` gives the same eligibility, positions and invalidations as the in-stream blackout. The waist expires at 3,590 ms. |
+
+Where they cannot match:
+
+- `soak::run` stalls its writer for 25 ms per cycle (`blocked_ticks` 50).
+  It delivers 1,780 positions over two cycles; SVN3 has no transport stall and
+  delivers 1,784. Invalidations agree at 6.
+- The network trials never publish, so mock wire results for them come only
+  from SVN3 (six boards, so only the waist registers).
+- RMS, peak and source-age scores need the true reference and source times.
+  They stay in `soak::network`. Only counters that depend on arrivals are
+  compared.
+- Neither old path drives hands or `reset`; those checks compare SVN3 against
+  the same session without them.
