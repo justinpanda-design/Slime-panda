@@ -16,3 +16,22 @@ pub(super) fn encode(seq: u64, sensor: u8, q: Q) -> Vec<u8> {
     b.push(0);
     b
 }
+
+/// Type 12 battery level (voltage, fraction), as `Connection::sendBatteryLevel`.
+pub(super) fn encode_battery(seq: u64, level: f32) -> Vec<u8> {
+    let mut b = Vec::with_capacity(20);
+    b.extend(12u32.to_be_bytes());
+    b.extend(seq.to_be_bytes());
+    b.extend(3.9f32.to_be_bytes());
+    b.extend(level.to_be_bytes());
+    b
+}
+
+/// Type 19 signal strength: sensor 255, RSSI as one signed byte.
+pub(super) fn encode_rssi(seq: u64, dbm: i8) -> Vec<u8> {
+    let mut b = Vec::with_capacity(14);
+    b.extend(19u32.to_be_bytes());
+    b.extend(seq.to_be_bytes());
+    b.extend([255, dbm as u8]);
+    b
+}
