@@ -1,5 +1,6 @@
 use crate::{
     body::{self, Anchors, Dimensions, Frame, ROLES},
+    calibration::{self, Calibration, Swing},
     motion::{Motion, NEUTRAL_US},
     protocol::Packet,
     tracking::{Board, Snapshot, TICK},
@@ -38,6 +39,17 @@ pub struct Config {
     /// Optional JSON body dimensions in metres
     #[arg(long)]
     dimensions: Option<PathBuf>,
+    /// Experimental calibration after the neutral pose (docs/calibration.md)
+    #[arg(long, value_enum, default_value = "neutral", hide = true)]
+    pub(crate) calibration: Calibration,
+}
+impl Config {
+    pub(crate) fn new(calibration: Calibration) -> Self {
+        Self {
+            calibration,
+            ..Self::default()
+        }
+    }
 }
 struct Channel {
     id: u16,
@@ -52,6 +64,16 @@ pub struct Solver {
     started: Option<u64>,
     ready: bool,
     axes: Q,
+    mode: Calibration,
+    guided: Option<Guided>,
+    /// Heading correction per role index, set by a finished guided swing.
+    heading: [Option<Q>; 13],
+}
+
+/// The guided leg swing in progress: when it began and each leg's swing.
+struct Guided {
+    from: u64,
+    legs: [Swing; 4],
 }
 
 fn role(s: &str) -> Option<usize> {
@@ -77,7 +99,9 @@ impl Solver {
         } else {
             Dimensions::default()
         };
-        Self::configured(&roles, dims, synthetic)
+        let mut solver = Self::configured(&roles, dims, synthetic)?;
+        solver.mode = config.calibration;
+        Ok(solver)
     }
     pub(crate) fn configured(roles: &Roles, dims: Dimensions, synthetic: bool) -> Result<Self> {
         dims.validate()?;
@@ -121,11 +145,16 @@ impl Solver {
             started: None,
             ready: false,
             axes,
+            mode: Calibration::Neutral,
+            guided: None,
+            heading: [None; 13],
         })
     }
     pub(crate) fn reset(&mut self) {
         self.ready = false;
         self.started = None;
+        self.guided = None;
+        self.heading = [None; 13];
         for c in &mut self.channels {
             c.motion = Motion::default();
         }
@@ -201,6 +230,12 @@ impl Solver {
                 return frame;
             }
             self.ready = true;
+            if self.mode != Calibration::Neutral {
+                self.guided = Some(Guided {
+                    from: us,
+                    legs: Default::default(),
+                });
+            }
         }
         frame.progress = 1.;
         if frame.inputs.is_empty() {
@@ -213,6 +248,29 @@ impl Solver {
             if let Some((at, q, confidence)) = samples[c.index] {
                 c.motion.update(at, q, confidence > 0.);
                 rot[c.index] = Some(c.motion.predict(us, confidence));
+            }
+        }
+        if let Some(g) = &mut self.guided {
+            for (leg, swing) in g.legs.iter_mut().enumerate() {
+                if let Some(q) = rot[2 + leg] {
+                    swing.add(us, q);
+                }
+            }
+            if g.legs.iter().all(|s| s.finished(us)) || us - g.from > calibration::TIMEOUT_US {
+                for (leg, swing) in g.legs.iter().enumerate() {
+                    self.heading[2 + leg] = swing
+                        .axis()
+                        .map(|axis| calibration::alignment(self.mode, axis));
+                }
+                self.guided = None;
+            } else {
+                frame.status = "swing";
+                return frame;
+            }
+        }
+        for (r, h) in rot.iter_mut().zip(self.heading) {
+            if let (Some(q), Some(h)) = (r.as_mut(), h) {
+                *q = h.conjugate() * *q * h;
             }
         }
         body::solve(&mut frame, &rot, self.dims, anchors);

@@ -1,9 +1,10 @@
 //! Simulated space: CMU mocap -> virtual IMUs -> SlimeVR UDP datagrams ->
 //! virtual network -> production tracking, calibration and body solver, all in
 //! deterministic virtual time faster than real time. See docs/simulation.md.
-use crate::cmu;
+use crate::{calibration::Calibration, cmu};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
+use imu::ImuParams;
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -49,6 +50,20 @@ pub struct Options {
     /// Ignores --profile; always runs the clean and lossy networks.
     #[arg(long)]
     stillness: bool,
+    /// Calibration method (docs/calibration.md). oracle is a bound, not a method.
+    #[arg(long, value_enum, default_value = "neutral")]
+    calibration: CalChoice,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CalChoice {
+    Neutral,
+    Swing,
+    SwingYaw,
+    /// Swing timeline without any correction: the control for swing and swing-yaw.
+    Control,
+    /// Perfect calibration pose and heading: the most any calibration could gain.
+    Oracle,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -160,7 +175,26 @@ pub fn run(o: Options) -> Result<Output> {
         load += start.elapsed().as_secs_f64();
         for &profile in &profiles {
             let start = Instant::now();
-            let r = run::run(name, &clip, profile, o.seed)?;
+            let r = match o.calibration {
+                CalChoice::Neutral => run::run(name, &clip, profile, o.seed)?,
+                CalChoice::Oracle => {
+                    let (imu, net) = profile.params();
+                    let imu = ImuParams {
+                        neutral_deg: 0.,
+                        heading_deg: 0.,
+                        ..imu
+                    };
+                    run::run_with(name, &clip, profile, (imu, net), o.seed)?
+                }
+                CalChoice::Swing | CalChoice::SwingYaw | CalChoice::Control => {
+                    let mode = match o.calibration {
+                        CalChoice::Swing => Calibration::Swing,
+                        CalChoice::SwingYaw => Calibration::SwingYaw,
+                        _ => Calibration::Control,
+                    };
+                    run::run(name, &clip.clone().with_calibration(mode), profile, o.seed)?
+                }
+            };
             wall += start.elapsed().as_secs_f64();
             virtual_us += r.virtual_us;
             done.push(r);
@@ -278,6 +312,22 @@ mod tests {
     }
 
     #[test]
+    fn guided_swing_removes_a_heading_offset_and_the_control_does_not() {
+        let imu = ImuParams {
+            heading_deg: 4.,
+            ..Default::default()
+        };
+        let net = NetParams::default();
+        let rms = |mode| {
+            let clip = walk().with_calibration(mode);
+            let r = run_with("walk", &clip, Profile::Clean, (imu, net), 3).unwrap();
+            r.report.ankle_mm.unwrap().rms
+        };
+        let (control, swing) = (rms(Calibration::Control), rms(Calibration::SwingYaw));
+        assert!(swing < control * 0.7, "{swing} vs {control}");
+    }
+
+    #[test]
     fn mount_offset_cancels_but_heading_offset_does_not() {
         let net = NetParams {
             latency_us: 2_000,
@@ -347,6 +397,7 @@ mod tests {
             profile,
             speed: true,
             stillness: false,
+            calibration: CalChoice::Neutral,
         };
         let out = run(o(ProfileChoice::Combined)).unwrap();
         // Partial data must fail, not pass quietly.
