@@ -139,6 +139,8 @@ impl Motion {
 
 #[cfg(test)]
 mod broad;
+#[cfg(test)]
+mod drift;
 
 #[cfg(test)]
 mod tests {
