@@ -28,10 +28,10 @@ impl Weight {
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
-pub(super) struct Window {
-    pub(super) scored_ankles: u64,
-    pub(super) paired_ankles: u64,
-    pub(super) paired_moving_ankles: u64,
+pub(crate) struct Window {
+    pub(crate) scored_ankles: u64,
+    pub(crate) paired_ankles: u64,
+    pub(crate) paired_moving_ankles: u64,
     pub(super) baseline_peak_mm: f64,
     held_peak_mm: f64,
     pub(super) shared_peak_mm: f64,

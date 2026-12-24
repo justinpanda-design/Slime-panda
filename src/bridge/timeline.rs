@@ -15,6 +15,10 @@ mod fixture;
 mod snapshots;
 pub(crate) use snapshots::desktop;
 #[cfg(test)]
+mod equivalence;
+#[cfg(test)]
+mod faults;
+#[cfg(test)]
 mod tests;
 
 const HEADER: &str = "SVN3 synthetic";
@@ -365,7 +369,17 @@ impl Player {
     }
 }
 
-fn run(input: impl BufRead, mut emit: impl FnMut(&Frame) -> Result<()>) -> Result<Summary> {
+fn run(input: impl BufRead, emit: impl FnMut(&Frame) -> Result<()>) -> Result<Summary> {
+    Ok(replay(input, emit, |_, _, _| {})?.0)
+}
+
+// `observe` sees each solved tick before the next one; the finished player
+// exposes board counters. Neither hook can change what the session does.
+fn replay(
+    input: impl BufRead,
+    mut emit: impl FnMut(&Frame) -> Result<()>,
+    mut observe: impl FnMut(u64, &Player, &Solved),
+) -> Result<(Summary, Player)> {
     let (mut stream, mut solver) = Stream::new(input)?;
     let mut player = Player::default();
     player.start()?;
@@ -407,6 +421,7 @@ fn run(input: impl BufRead, mut emit: impl FnMut(&Frame) -> Result<()>) -> Resul
             .session
             .publish(us, &solved, batch, &mut player.bytes)?;
         player.inspect(expected)?;
+        observe(us, &player, &solved);
         emit(frame)?;
         if pending.is_none() {
             break;
@@ -414,7 +429,7 @@ fn run(input: impl BufRead, mut emit: impl FnMut(&Frame) -> Result<()>) -> Resul
     }
     player.session.close(&mut player.bytes)?;
     player.inspect([None; 3])?;
-    let mut report = player.summary;
+    let mut report = std::mem::take(&mut player.summary);
     ensure!(report.packets > 0, "session has no packets");
     ensure!(
         report.registrations == report.disconnects,
@@ -422,7 +437,7 @@ fn run(input: impl BufRead, mut emit: impl FnMut(&Frame) -> Result<()>) -> Resul
     );
     report.events = stream.count;
     report.recorder_drops = stream.drops.context("missing SVN3 terminator")?;
-    Ok(report)
+    Ok((report, player))
 }
 
 fn create(path: &Path) -> Result<BufWriter<File>> {

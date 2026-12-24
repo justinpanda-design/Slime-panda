@@ -2,10 +2,10 @@
 //! simulator only, so we can quantify that blind spot without leaking truth.
 use super::*;
 mod damping;
-mod hold;
+pub(crate) mod hold;
 mod lead;
-mod silence;
-use silence::Gap;
+pub(crate) mod silence;
+pub(crate) use silence::Gap;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub(crate) struct Matrix {
@@ -17,17 +17,17 @@ pub(crate) struct Matrix {
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
-struct Profile {
+pub(crate) struct Profile {
     loss_percent: u64,
     delay_max_ms: u64,
     blackout: bool,
-    random_drops: u64,
-    blackout_drops: u64,
-    suppressed: u64,
-    rejected_late: u64,
-    rejected_duplicate: u64,
-    scored_ankles: u64,
-    available_ankles: u64,
+    pub(crate) random_drops: u64,
+    pub(crate) blackout_drops: u64,
+    pub(crate) suppressed: u64,
+    pub(crate) rejected_late: u64,
+    pub(crate) rejected_duplicate: u64,
+    pub(crate) scored_ankles: u64,
+    pub(crate) available_ankles: u64,
     available_fraction: f64,
     rms_mm: f64,
     peak_mm: f64,
@@ -36,7 +36,7 @@ struct Profile {
     strict_available_fraction: f64,
     strict_rms_mm: f64,
     strict_peak_mm: f64,
-    worst_recovery_ms: u64,
+    pub(crate) worst_recovery_ms: u64,
     lead_rms_mm: f64,
     lead_peak_mm: f64,
     damped_receipts: u64,
@@ -46,19 +46,19 @@ struct Profile {
     held_peak_mm: f64,
     shared_rms_mm: f64,
     shared_peak_mm: f64,
-    outage: hold::Window,
-    after_outage: hold::Window,
-    reversal: Comparison,
+    pub(crate) outage: hold::Window,
+    pub(crate) after_outage: hold::Window,
+    pub(crate) reversal: Comparison,
     alternatives: silence::Scores,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
-struct Comparison {
+pub(crate) struct Comparison {
     alternatives: silence::Scores,
-    strict_pairs: u64,
+    pub(crate) strict_pairs: u64,
     strict_peak_mm: Option<f64>,
     strict_rms_mm: Option<f64>,
-    paired_ankles: u64,
+    pub(crate) paired_ankles: u64,
     rms_mm: f64,
     peak_mm: f64,
     lead_rms_mm: f64,
@@ -72,7 +72,7 @@ struct Comparison {
 }
 
 // SplitMix64. Draw the same three values per transmission in every profile.
-fn draw(state: &mut u64) -> u64 {
+pub(crate) fn draw(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e3779b97f4a7c15);
     let mut x = *state;
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -123,7 +123,7 @@ pub(crate) fn run(seed: u64, cycles: u32) -> Result<Matrix> {
 
 // Replace the step with a triangular thigh swing. Keep the head, pelvis
 // and opposite leg stationary; the velocity changes sign at 5,800 ms.
-fn sharp_step(ms: u64, side: usize) -> Motion {
+pub(crate) fn sharp_step(ms: u64, side: usize) -> Motion {
     let mut m = reference(0, side);
     let angle = 45_f64.to_radians() * (1. - ms.abs_diff(5800) as f64 / 300.).max(0.);
     m.pitch[2 + side] = angle;
@@ -149,7 +149,7 @@ fn trial(
     )
 }
 
-fn trial_at(
+pub(crate) fn trial_at(
     mut state: u64,
     cycles: u32,
     loss: u64,

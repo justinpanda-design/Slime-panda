@@ -5,18 +5,18 @@ use std::time::Instant;
 pub(crate) mod network;
 
 #[derive(Default, Debug, PartialEq, Serialize)]
-struct Counts {
+pub(crate) struct Counts {
     virtual_seconds: u64,
-    ticks: u64,
-    positions: u64,
-    invalidations: u64,
-    blocked_ticks: u32,
-    board_reconnects: u64,
-    sequence_holes: u64,
-    duplicates: u64,
-    late: u64,
-    coalesced: u64,
-    expired: u64,
+    pub(crate) ticks: u64,
+    pub(crate) positions: u64,
+    pub(crate) invalidations: u64,
+    pub(crate) blocked_ticks: u32,
+    pub(crate) board_reconnects: u64,
+    pub(crate) sequence_holes: u64,
+    pub(crate) duplicates: u64,
+    pub(crate) late: u64,
+    pub(crate) coalesced: u64,
+    pub(crate) expired: u64,
     max_knee_error_deg: f64,
     max_ankle_error_mm: f64,
 }
@@ -24,7 +24,7 @@ struct Counts {
 #[derive(Serialize)]
 pub(crate) struct Report {
     #[serde(flatten)]
-    counts: Counts,
+    pub(crate) counts: Counts,
     wall_ms: u128,
     tick_p99_upper_us: Option<usize>,
     tick_max_ns: u128,
@@ -33,12 +33,12 @@ pub(crate) struct Report {
 
 // Inverse geometry for a seated bend, deep crouch and unilateral step.
 // Both feet remain planted except for the stepping leg.
-struct Motion {
-    pitch: [f64; 6],
-    head: V,
-    ankles: [V; 2],
+pub(crate) struct Motion {
+    pub(crate) pitch: [f64; 6],
+    pub(crate) head: V,
+    pub(crate) ankles: [V; 2],
 }
-fn reference(ms: u64, side: usize) -> Motion {
+pub(crate) fn reference(ms: u64, side: usize) -> Motion {
     let pulse = |start| {
         (std::f64::consts::PI * ms.saturating_sub(start).min(2000) as f64 / 2000.)
             .sin()
