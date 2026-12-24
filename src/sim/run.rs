@@ -4,16 +4,17 @@
 //! `Solver` and `body::solve`.
 use super::{
     clip::{Clip, START_US},
+    firmware::{Firmware, IP_UDP, Traffic},
     imu::{Imu, ImuParams},
     net::{Link, NetParams},
     profile::Profile,
     rng::{self, Rng},
     score::{Acc, Stats},
-    wire,
+    still::Still,
+    study::{Outage, Study, StudyReport, StudyWindow},
 };
 use crate::{
     body::{self, Anchors, Dimensions, Frame},
-    protocol,
     skeleton::{Config, Solver, synthetic_roles},
     tracking::{Board, Snapshot, TICK},
 };
@@ -66,6 +67,8 @@ pub(super) struct Report {
     pub reference_floor_ankle_rms_mm: Option<f64>,
     pub outages: Outages,
     pub network: Network,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub study: Option<StudyReport>,
 }
 
 pub(super) struct Run {
@@ -75,6 +78,7 @@ pub(super) struct Run {
     pub angle: Acc,
     pub virtual_us: u64,
     pub recoveries_ms: Vec<f64>,
+    pub window_ankle: Acc,
 }
 
 pub(super) fn run(name: &str, clip: &Clip, profile: Profile, seed: u64) -> Result<Run> {
@@ -85,8 +89,60 @@ pub(super) fn run_with(
     name: &str,
     clip: &Clip,
     profile: Profile,
+    params: (ImuParams, NetParams),
+    seed: u64,
+) -> Result<Run> {
+    run_study(name, clip, profile, params, seed, &Study::default())
+}
+
+type InFlight = Reverse<(u64, usize, u64, Vec<u8>)>;
+
+/// Send one datagram: the link always draws its randomness, an outage then
+/// discards the datagram, so an outage never shifts another packet's fate.
+fn transmit(
+    link: &mut Link,
+    queue: &mut BinaryHeap<InFlight>,
+    outage: Option<Outage>,
+    board: usize,
+    at: u64,
+    bytes: Vec<u8>,
+) {
+    let arrival = link.route(at);
+    if outage.is_some_and(|o| o.covers(board, at)) {
+        return;
+    }
+    if let Some(a) = arrival {
+        let seq = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
+        queue.push(Reverse((a, board, seq, bytes)));
+    }
+}
+
+/// The firmware answers every server heartbeat that reached it by `until`.
+fn reply_until(
+    inbox: &mut [BinaryHeap<Reverse<u64>>],
+    firmware: &mut [Firmware],
+    links: &mut [Link],
+    queue: &mut BinaryHeap<InFlight>,
+    study: &Study,
+    board: usize,
+    until: u64,
+) {
+    while let Some(&Reverse(a)) = inbox[board].peek()
+        && a <= until
+    {
+        inbox[board].pop();
+        let bytes = firmware[board].reply(a);
+        transmit(&mut links[board], queue, study.outage, board, a, bytes);
+    }
+}
+
+pub(super) fn run_study(
+    name: &str,
+    clip: &Clip,
+    profile: Profile,
     (imu, net): (ImuParams, NetParams),
     seed: u64,
+    study: &Study,
 ) -> Result<Run> {
     let stream = |kind: u64, i: u64| Rng::derive(seed, &[rng::tag(name), profile.index(), kind, i]);
     let mut imus: Vec<Imu> = (0..6).map(|i| Imu::new(imu, stream(1, i))).collect();
@@ -95,10 +151,22 @@ pub(super) fn run_with(
     let mut snapshots: Vec<Snapshot> = Vec::with_capacity(6);
     let mut solver = Solver::build(&Config::default(), &synthetic_roles(6), true)?;
     let mut next_send: Vec<u64> = imus.iter().map(|m| m.phase_us).collect();
-    let mut seq = [0u64; 6];
     // Ordered by (arrival, board, sequence); the datagram rides along.
-    type InFlight = Reverse<(u64, usize, u64, Vec<u8>)>;
     let mut wire_queue: BinaryHeap<InFlight> = BinaryHeap::new();
+    let mut firmware: Vec<Firmware> = (0..6)
+        .map(|i| Firmware::new(study.fw, i, study.window))
+        .collect();
+    let mut stills: Vec<Still> = (0..6)
+        .map(|i| Still::new(study.still, i as u16 + 1))
+        .collect();
+    // Server heartbeats (type 1) towards the boards: downlink, then the reply.
+    let mut downlinks: Vec<Link> = (0..6).map(|i| Link::new(net, stream(3, i))).collect();
+    let mut next_poll: Vec<u64> = (0..6u64)
+        .map(|i| study.poll_us.map_or(u64::MAX, |p| 1_000_000 + i * p / 6))
+        .collect();
+    let mut inbox: Vec<BinaryHeap<Reverse<u64>>> = (0..6).map(|_| BinaryHeap::new()).collect();
+    let mut down = (Traffic::default(), Traffic::default());
+    let mut win = StudyWindow::default();
 
     let mut net_stats = Network::default();
     let (mut ankle, mut knee, mut angle, mut floor) = (
@@ -112,30 +180,61 @@ pub(super) fn run_with(
     let mut down_since: Option<u64> = None;
     let mut recoveries_ms = Vec::new();
 
-    let end = clip.end_us();
+    let end = clip.end_us().max(study.min_end_us);
     let mut us = 0u64;
     while us <= end {
         for i in 0..6 {
+            if let Some(period) = study.poll_us {
+                while next_poll[i] <= us {
+                    let at = next_poll[i];
+                    next_poll[i] += period;
+                    down.0.packets += 1;
+                    down.0.bytes += 12 + IP_UDP;
+                    if study.window.is_some_and(|(a, z)| (a..z).contains(&at)) {
+                        down.1.packets += 1;
+                        down.1.bytes += 12 + IP_UDP;
+                    }
+                    let arrival = downlinks[i].route(at);
+                    if let Some(a) = arrival
+                        && !study.outage.is_some_and(|o| o.covers(i, at))
+                    {
+                        inbox[i].push(Reverse(a));
+                    }
+                }
+            }
             while next_send[i] <= us {
                 let at = next_send[i];
                 next_send[i] += SEND_US;
-                seq[i] += 1;
+                reply_until(
+                    &mut inbox,
+                    &mut firmware,
+                    &mut links,
+                    &mut wire_queue,
+                    study,
+                    i,
+                    at,
+                );
                 let q = imus[i].sample(clip, i, at);
-                if let Some(arrival) = links[i].route(at) {
-                    wire_queue.push(Reverse((arrival, i, seq[i], wire::encode(seq[i], 0, q))));
+                for bytes in firmware[i].step(at, q.to_array()) {
+                    transmit(&mut links[i], &mut wire_queue, study.outage, i, at, bytes);
                 }
             }
+            reply_until(
+                &mut inbox,
+                &mut firmware,
+                &mut links,
+                &mut wire_queue,
+                study,
+                i,
+                us,
+            );
         }
         while wire_queue.peek().is_some_and(|Reverse((a, ..))| *a <= us) {
             let Reverse((arrival, i, _, bytes)) = wire_queue.pop().unwrap();
-            match protocol::decode(&bytes, arrival, i as u16 + 1) {
-                Ok(p) => {
-                    boards[i].ingest(&p, &p.metadata);
-                }
-                Err(_) => net_stats.decode_errors += 1,
-            }
+            stills[i].ingest(&bytes, arrival, &mut boards[i], &mut net_stats);
         }
         for (i, b) in boards.iter_mut().enumerate() {
+            stills[i].tick(us, b);
             b.snapshot_at(i as u16 + 1, us, &mut snapshots, i);
         }
         let f = solver.step(us, &snapshots, Anchors::default());
@@ -146,6 +245,7 @@ pub(super) fn run_with(
         if us >= START_US {
             scored += 1;
             let ready = tracking && f.input_issues.is_empty();
+            win.observe(study.window, us, ready);
             if ready {
                 available += 1;
                 if let Some(t) = down_since.take() {
@@ -159,6 +259,12 @@ pub(super) fn run_with(
                     &mut angle,
                     &mut floor,
                 );
+                if study.window.is_some_and(|(a, z)| (a..z).contains(&us)) {
+                    // Window error only: the same score on its own accumulators.
+                    let mut scratch = [Acc::default(), Acc::default(), Acc::default()];
+                    let [k, a, g] = &mut scratch;
+                    score(&f, &clip.truth(us), &mut win.ankle, k, a, g);
+                }
             } else {
                 down_since.get_or_insert(us);
             }
@@ -204,6 +310,14 @@ pub(super) fn run_with(
         reference_floor_ankle_rms_mm: floor.stats().map(|s| s.rms),
         outages,
         network: net_stats,
+        study: (study.window.is_some() || study.fw.suppress_from_us.is_some()).then(|| {
+            StudyReport::new(
+                &win,
+                firmware.iter().map(|f| (f.total, f.window)),
+                down,
+                stills.iter().map(|s| (s.proofs, s.refused)),
+            )
+        }),
     };
     Ok(Run {
         report,
@@ -212,6 +326,7 @@ pub(super) fn run_with(
         angle,
         virtual_us: us,
         recoveries_ms,
+        window_ankle: win.ankle,
     })
 }
 

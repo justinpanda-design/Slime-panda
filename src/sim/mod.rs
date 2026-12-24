@@ -11,12 +11,15 @@ use std::{
 };
 
 mod clip;
+mod firmware;
 mod imu;
 mod net;
 mod profile;
 mod rng;
 mod run;
 mod score;
+mod still;
+mod study;
 mod wire;
 
 use clip::Clip;
@@ -42,6 +45,10 @@ pub struct Options {
     /// Add wall-clock speedup (virtual seconds per wall second). Not deterministic.
     #[arg(long)]
     speed: bool,
+    /// Stillness heartbeat study (docs/stillness.md): still against dead trackers.
+    /// Ignores --profile; always runs the clean and lossy networks.
+    #[arg(long)]
+    stillness: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -75,6 +82,8 @@ pub struct Output {
     aggregate: Vec<Aggregate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     speed: Option<Speed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stillness: Option<study::Sweep>,
 }
 
 /// Pooled over clips; held-out and development subjects are never mixed.
@@ -117,6 +126,26 @@ pub fn run(o: Options) -> Result<Output> {
         (None, true) => clip_files(&o.dir)?,
         _ => bail!("give a clip path or --all"),
     };
+    if o.stillness {
+        let mut clips = Vec::new();
+        for file in &files {
+            let name = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .context("clip name is not UTF-8")?;
+            let clip = Clip::new(cmu::load(file).with_context(|| file.display().to_string())?)
+                .context("clip has fewer than two frames")?;
+            clips.push((name.to_string(), clip));
+        }
+        return Ok(Output {
+            schema: "slime-panda/stillness/1",
+            seed: o.seed,
+            runs: Vec::new(),
+            aggregate: Vec::new(),
+            speed: None,
+            stillness: Some(study::sweep(&clips, o.seed)?),
+        });
+    }
     let profiles = o.profile.profiles();
     let (mut load, mut wall, mut virtual_us) = (0., 0., 0u64);
     let mut done: Vec<Run> = Vec::new();
@@ -185,6 +214,7 @@ pub fn run(o: Options) -> Result<Output> {
         runs: done.into_iter().map(|r| r.report).collect(),
         aggregate,
         speed,
+        stillness: None,
     })
 }
 
@@ -316,6 +346,7 @@ mod tests {
             seed: 1,
             profile,
             speed: true,
+            stillness: false,
         };
         let out = run(o(ProfileChoice::Combined)).unwrap();
         // Partial data must fail, not pass quietly.
