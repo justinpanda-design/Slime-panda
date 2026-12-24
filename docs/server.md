@@ -97,7 +97,7 @@ timing test passed separately.
 - `protocol.rs` decodes types 3, 10, 12, 15, 17, 19, 22, 23, 100 and 101 for the server. The v0.7.4 handshake uses a fixed zero and leaves the first real sequence free to start at zero. Require a nonzero, non-broadcast six-byte hardware ID. The recorder-only command still accepts anonymous devices. Handshake resets sensor state and replaces a previous endpoint; delayed data from the old endpoint is ignored. Like other unauthenticated discovery protocols, a spoofed handshake can disturb a session.
 - `server.rs` handles UDP receive on its own thread, with heartbeat and matching 32-bit ping echoes roughly every 500 ms. RTT is measured round trip. Echoes do not advance tracker sequence counters. `online` requires an accepted board datagram within one second. A new handshake allows reboot numbering. A late or duplicate rotation cannot advance liveness or overwrite an orientation.
 - Sequence guard: a corrupt far-forward sequence or an old-epoch straggler after a handshake no longer locks the board out. A forward jump over 2^32, or over 64 within the first 32 datagrams after a handshake, is refused once and accepted only when the next datagram continues from it; in that window a packet more than 16 below the high-water mark resets it. Rollback: revert the commit that adds `sequence_ok`.
-- `tracking.rs` owns one latest value per sensor. The publisher targets 2 ms ticks, skipping missed ticks. Each new pending rotation replaces its predecessor; `coalesced` counts replacements. A gap over 50 ms triggers a two-millisecond quiet wait capped at six milliseconds from the first returning sample. A pose becomes `stale` after 100 ms. A sensor error clears its last value. These conservative thresholds are experimental: stationary firmware can suppress updates, so stale data alone cannot establish a freeze.
+- `tracking.rs` owns one latest value per sensor. The publisher targets 2 ms ticks, skipping missed ticks. Each new pending rotation replaces its predecessor; `coalesced` counts replacements. A gap over 50 ms triggers a two-millisecond quiet wait capped at six milliseconds from the first returning sample. A pose becomes `stale` after 100 ms, unless the optional liveness rule (`Board::liveness`, default off, [stillness](stillness.md) section 7) holds a still sensor while heartbeat replies arrive (hold 130 ms after the newest reply, never extrapolated, released at once on a rotation, handshake, sequence hole or missed replies). A sensor error clears its last value. These conservative thresholds are experimental: stationary firmware can suppress updates, so stale data alone cannot establish a freeze.
 - Rate and jitter use exponential averages of intervals from 1–50 ms. Confidence decays with arrival age and jitter. It describes freshness only. There is no tracker sample clock in normal type 17 packets. Host receive time cannot establish original sample age, absolute clock synchronization or one-way latency.
 - A short shared-state lock protects ingestion and tick snapshots. Separate threads handle dashboard formatting, registry writes and optional capture. Capture capacity is 2,048 packets. Saturation drops recording data and increments `dropped_records` without blocking tracking. Dashboard counts `malformed` frames and UDP send failures. `ingress_p99_us` is the per-report 99th percentile of up to 100,000 timings from userspace receipt through ingestion, excluding ping echoes, network travel, socket backlog, tick wait and rendering.
 - `evaluate` advances the same sensor logic using recorded host times at virtual 500 Hz. `published` counts distinct updates selected, independent of repeated snapshots. Phase 1 recordings omit sensor status, battery and ping, so evaluation only models rotation delivery, sequence ordering and handshake resets.
@@ -130,3 +130,19 @@ $jdk = 'C:\Program Files\Unity\Hub\Editor\6000.7.1f1\Editor\Data\PlaybackEngines
 ### Remaining validation
 
 No physical tracker session was run. Confirm stationary suppression, sensor count, sustained motion, reconnects and behavior on the actual Wi-Fi network using the [recording protocol](validation.md). Repeat with the installed server separately and synchronized motion references. An eight-hour soak, CPU/memory targets, absolute end-to-end latency and improvements in VRChat remain unverified. [Phase 3](solver.md) adds optional prediction, calibration and pose solving. The Phase 2 raw orientation output is unchanged.
+
+## Enabling the liveness rule (not done: `src/server.rs` is edited elsewhere)
+
+Two changes in `src/server.rs`, nothing else:
+
+1. Poll every 100 ms instead of 500 ms: in the loop around line 101 change
+   `if now - last_poll >= 500_000 {` to `if now - last_poll >= 100_000 {`. This also raises
+   the ping echo rate to 10 per second per board (40 bytes each way per poll).
+2. Where the server creates a `Board`, set the option, for example
+   `board.liveness = Some(Liveness::RECOMMENDED);` (import `crate::tracking::Liveness`;
+   remove `#[allow(dead_code)]` on `RECOMMENDED` in `src/tracking.rs`). The poll period must
+   match `cadence_us`, or a held sensor lapses between replies.
+
+Results and tuning: [stillness](stillness.md) section 7. Rollback: revert both edits; with
+the option left at `None` the 100 ms poll alone only adds traffic. Untested live: no
+`serve`, tracker or network run was made.
