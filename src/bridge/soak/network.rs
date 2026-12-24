@@ -5,6 +5,8 @@ mod damping;
 mod hold;
 mod lead;
 mod silence;
+#[cfg(test)]
+mod uncertainty;
 use silence::Gap;
 
 #[derive(Debug, Serialize, PartialEq)]
