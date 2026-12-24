@@ -157,8 +157,10 @@ in `src/connectivity/tests.rs`. The pinning test `stale_acceptance_needs_a_reboo
 now runs the old rule explicitly (it documents the measured baseline, 216 at 32 boards)
 instead of the default board. No other count was pinned.
 
-Rollback: revert the commit "Time-bound the post-handshake sequence window". That restores
-the 32-datagram rule; nothing else depends on it.
+Rollback: revert the commit "Time-bound the post-handshake sequence window, add sender-stamp
+study". That restores the 32-datagram rule and also removes the test-only stamp study; to
+roll back only the rule, set `PROBE`-style counting back in `Board::sequence_ok` (the
+`legacy_probe` branch is the old rule). Nothing else depends on it.
 
 ### Before and after
 
